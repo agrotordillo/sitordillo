@@ -54,7 +54,10 @@ Desde `backend/`, con el entorno virtual del proyecto. Cada comando de importaci
    Las suplencias de semanas posteriores, del Excel de su semana (ver "Decisiones tomadas").
 9. `python manage.py import_legacy_existencias --corte 2026-10-26`. Para actualizar QA con una copia
    más reciente, sobre un inventario que todavía es solo el inicial:
-   `python manage.py import_legacy_existencias --corte AAAA-MM-DD --reemplazar`.
+   `python manage.py import_legacy_existencias --corte AAAA-MM-DD --reemplazar`. Si se niega porque
+   hubo operaciones de prueba encima (ventas, pedidos), primero
+   `python manage.py depurar_transacciones_prueba --conservar-historial` (revisa) y luego con
+   `--aplicar`: borra solo lo hecho en sitordillo y conserva todo lo importado de scv_web.
 10. `python manage.py import_legacy_cuentas_por_pagar`: la cuenta por pagar de cada compra a crédito
     importada (monto y vencimiento de su adeudo en scv_web) con su historial de pagos. Los pagos
     INACTIVOS de scv_web (pendientes de nota de crédito) entran inactivos. Los adeudos sin compra en

@@ -1301,3 +1301,26 @@ class ImportacionScvWebTests(TestCase):
         with self.assertRaisesMessage(CommandError, "Ya hay ventas o compras importadas"):
             call_command("depurar_transacciones_prueba", aplicar=True, stdout=StringIO())
         self.assertEqual(Venta.objects.count(), 2)
+
+    def test_depurar_conservando_el_historial_borra_solo_las_pruebas(self):
+        from apps.inventario.services import registrar_salida
+        from apps.pagos.models import CuentaPorPagar
+
+        for comando in ("import_legacy_ventas", "import_legacy_compras", "import_legacy_cuentas_por_pagar"):
+            self._importar(comando)
+        self._importar("import_legacy_existencias", corte="2026-10-26")
+        # Una venta de prueba que movió el inventario inicial.
+        bodega = Almacen.objects.get(nombre="BODEGA SUR")
+        prueba = Venta.objects.create(cliente=self.publico, almacen=bodega)
+        registrar_salida(self.maiz, bodega, Decimal("5"), motivo="Venta de prueba")
+
+        call_command("depurar_transacciones_prueba", conservar_historial=True, aplicar=True, stdout=StringIO())
+
+        self.assertFalse(Venta.objects.filter(pk=prueba.pk).exists())
+        self.assertEqual(Venta.objects.exclude(id_legado=None).count(), 2)
+        self.assertTrue(OrdenCompra.objects.filter(id_legado=700).exists())
+        self.assertTrue(CuentaPorPagar.objects.filter(orden_compra__id_legado=700).exists())
+        self.assertEqual(Lote.objects.count(), 2)
+        # Sin operaciones encima, el inventario ya se puede cargar de nuevo.
+        self._importar("import_legacy_existencias", corte="2026-11-30", reemplazar=True)
+        self.assertEqual(Lote.objects.get(producto=self.maiz).cantidad_disponible, Decimal("120.50"))

@@ -10,45 +10,55 @@ configuración (bancos, empresa, recetas de conversión).
 
 Sin --aplicar solo muestra cuánto se borraría. Se niega a correr si ya hay
 ventas o compras importadas del sistema anterior: a partir de ahí lo
-transaccional ya no es de prueba.
+transaccional ya no es de prueba. Salvo con --conservar-historial (QA,
+2026-12-01): borra solo lo hecho en sitordillo -las pruebas- y deja intacto
+lo importado de scv_web (ventas, devoluciones, compras, cuentas por pagar y
+el inventario inicial), para poder cargar el inventario de una copia más
+reciente con import_legacy_existencias --reemplazar.
 """
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Q
 
-# Del que depende de otros al que no: cada modelo se borra completo, en este
-# orden, para que ninguna referencia PROTECT lo impida.
+HECHO_AQUI = Q(id_legado__isnull=True)
+# Del que depende de otros al que no: cada modelo se borra en este orden, para
+# que ninguna referencia PROTECT lo impida. Con --conservar-historial solo se
+# borra la parte de cada modelo que cumple su filtro (lo hecho en sitordillo);
+# sin filtro, el modelo no tiene nada importado de scv_web.
 ORDEN_DE_BORRADO = [
-    "facturacion.Factura",
-    "cobros.Cobro",
-    "cobros.CuentaPorCobrar",
-    "pagos.Pago",
-    "pagos.ReciboPago",
-    "pagos.CuentaPorPagar",
-    "ventas.DevolucionClienteDetalle",
-    "ventas.DevolucionCliente",
-    "cotizaciones.CotizacionDetalle",
-    "cotizaciones.Cotizacion",
-    "pedidos.PedidoDetalleLote",
-    "pedidos.PedidoDetalle",
-    "pedidos.Pedido",
-    "ventas.VentaDetalleLote",
-    "ventas.VentaPago",
-    "ventas.VentaDetalle",
-    "ventas.Venta",
-    "facturacion.FacturaGlobal",
-    "traspasos.TraspasoLote",
-    "traspasos.TraspasoDetalle",
-    "traspasos.Traspaso",
-    "inventario.MovimientoAlmacenLote",
-    "inventario.MovimientoAlmacenDetalle",
-    "inventario.MovimientoAlmacen",
-    "inventario.Conversion",
-    "inventario.EnsamblePaquete",
-    "inventario.MovimientoInventario",
-    "inventario.Lote",
-    "compras.OrdenCompraDetalle",
-    "compras.OrdenCompra",
+    ("facturacion.Factura", None),
+    ("cobros.Cobro", None),
+    ("cobros.CuentaPorCobrar", None),
+    ("pagos.Pago", HECHO_AQUI),
+    ("pagos.ReciboPago", HECHO_AQUI),
+    ("pagos.CuentaPorPagar", HECHO_AQUI),
+    ("ventas.DevolucionClienteDetalle", Q(devolucion__id_legado__isnull=True)),
+    ("ventas.DevolucionCliente", HECHO_AQUI),
+    ("cotizaciones.CotizacionDetalle", None),
+    ("cotizaciones.Cotizacion", None),
+    ("pedidos.PedidoDetalleLote", None),
+    ("pedidos.PedidoDetalle", None),
+    ("pedidos.Pedido", None),
+    ("ventas.VentaDetalleLote", None),
+    ("ventas.VentaPago", Q(venta__id_legado__isnull=True)),
+    ("ventas.VentaDetalle", Q(venta__id_legado__isnull=True)),
+    ("ventas.Venta", HECHO_AQUI),
+    ("facturacion.FacturaGlobal", Q(ventas__isnull=True)),
+    ("traspasos.TraspasoLote", None),
+    ("traspasos.TraspasoDetalle", None),
+    ("traspasos.Traspaso", None),
+    ("inventario.MovimientoAlmacenLote", None),
+    ("inventario.MovimientoAlmacenDetalle", None),
+    ("inventario.MovimientoAlmacen", None),
+    ("inventario.Conversion", None),
+    ("inventario.EnsamblePaquete", None),
+    # El inventario inicial (import_legacy_existencias) son los lotes
+    # "INICIAL" y sus movimientos MOVI-.
+    ("inventario.MovimientoInventario", ~Q(folio__startswith="MOVI-")),
+    ("inventario.Lote", ~Q(numero_lote="INICIAL")),
+    ("compras.OrdenCompraDetalle", Q(orden_compra__id_legado__isnull=True)),
+    ("compras.OrdenCompra", HECHO_AQUI),
 ]
 
 
@@ -57,19 +67,30 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--aplicar", action="store_true", help="Borra de verdad (sin esto solo cuenta).")
+        parser.add_argument(
+            "--conservar-historial", action="store_true",
+            help="Con historial de scv_web ya importado: borra solo lo hecho en sitordillo y conserva lo importado.",
+        )
 
     def handle(self, *args, **options):
+        conservar = options["conservar_historial"]
         Venta = apps.get_model("ventas", "Venta")
         OrdenCompra = apps.get_model("compras", "OrdenCompra")
-        if Venta.objects.exclude(id_legado=None).exists() or OrdenCompra.objects.exclude(id_legado=None).exists():
+        if not conservar and (
+            Venta.objects.exclude(id_legado=None).exists() or OrdenCompra.objects.exclude(id_legado=None).exists()
+        ):
             raise CommandError(
                 "Ya hay ventas o compras importadas del sistema anterior: lo transaccional ya no es de prueba "
-                "y este comando no se puede usar."
+                "y este comando no se puede usar. Para borrar solo lo hecho en sitordillo y conservar lo "
+                "importado, usa --conservar-historial."
             )
 
-        modelos = [apps.get_model(etiqueta) for etiqueta in ORDEN_DE_BORRADO]
-        for modelo in modelos:
-            self.stdout.write(f"  {modelo._meta.label}: {modelo.objects.count():,}")
+        def a_borrar(etiqueta, filtro):
+            qs = apps.get_model(etiqueta).objects.all()
+            return qs.filter(filtro) if conservar and filtro is not None else qs
+
+        for etiqueta, filtro in ORDEN_DE_BORRADO:
+            self.stdout.write(f"  {etiqueta}: {a_borrar(etiqueta, filtro).count():,}")
         if not options["aplicar"]:
             self.stdout.write(self.style.WARNING("Sin --aplicar: no se borró nada."))
             return
@@ -78,6 +99,11 @@ class Command(BaseCommand):
             MovimientoAlmacen = apps.get_model("inventario", "MovimientoAlmacen")
             # Un movimiento puede apuntar a otro (PROTECT): primero los que apuntan.
             MovimientoAlmacen.objects.exclude(movimiento_relacionado=None).delete()
-            for modelo in modelos:
-                modelo.objects.all().delete()
+            for etiqueta, filtro in ORDEN_DE_BORRADO:
+                a_borrar(etiqueta, filtro).delete()
         self.stdout.write(self.style.SUCCESS("Transacciones de prueba borradas."))
+        if conservar:
+            self.stdout.write(
+                "Las pruebas pudieron mover el inventario inicial: cárgalo de nuevo con "
+                "import_legacy_existencias --corte AAAA-MM-DD --reemplazar."
+            )
