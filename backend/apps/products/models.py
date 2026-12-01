@@ -1,6 +1,7 @@
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import RegexValidator
 from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
@@ -163,7 +164,17 @@ class Almacen(BaseAbstractModel):
     numero = models.PositiveSmallIntegerField(
         unique=True,
         verbose_name="Número de almacén",
-        help_text="Los 2 dígitos que identifican a este almacén en los folios de mostrador (cotizaciones, ventas).",
+        help_text="Identificador interno del almacén. Los folios de mostrador usan el número "
+        "de sucursal en folios, no este.",
+    )
+    codigo_folio = models.CharField(
+        max_length=2,
+        blank=True,
+        validators=[RegexValidator(r"^\d{2}$", "Deben ser 2 dígitos, p. ej. 01.")],
+        verbose_name="Número de sucursal en folios",
+        help_text="Los 2 dígitos con los que administración identifica a la sucursal en una nota "
+        "(los mismos del sistema anterior: 01 LERDO, 02 BODEGA SUR...). Junto con el número de "
+        "caja forman la serie de sus folios: 0101V..., 0101C...",
     )
     direccion = models.CharField(
         max_length=255,
@@ -197,6 +208,12 @@ class Almacen(BaseAbstractModel):
         ordering = ["nombre"]
         constraints = [
             models.UniqueConstraint(
+                fields=["codigo_folio"],
+                condition=~models.Q(codigo_folio=""),
+                name="alm_codigo_folio_unico",
+                violation_error_message="Otra sucursal ya usa ese número en sus folios.",
+            ),
+            models.UniqueConstraint(
                 fields=["tipo"],
                 condition=models.Q(tipo="cedis"),
                 name="unico_cedis",
@@ -223,6 +240,16 @@ class Almacen(BaseAbstractModel):
             if ya_existe:
                 raise ValidationError({"tipo": "Ya existe un almacén CEDIS; solo puede haber uno."})
 
+    def save(self, *args, **kwargs):
+        # Una sucursal nueva sin número de folios toma su número de almacén
+        # (2 dígitos) si nadie lo usa, para que pueda vender desde el primer
+        # día; administración lo corrige en Almacenes si debe ser otro.
+        if self.pk is None and self.tipo == self.Tipo.SUCURSAL and not self.codigo_folio and self.numero is not None:
+            propuesto = f"{self.numero:02d}"
+            if len(propuesto) == 2 and not Almacen.objects.filter(codigo_folio=propuesto).exists():
+                self.codigo_folio = propuesto
+        super().save(*args, **kwargs)
+
 
 class PuntoVenta(BaseAbstractModel):
     """Caja o mostrador de una sucursal, de tipo "cobro" (cajas donde se
@@ -243,8 +270,9 @@ class PuntoVenta(BaseAbstractModel):
     )
     codigo = models.CharField(max_length=20, verbose_name="Código")
     numero = models.PositiveSmallIntegerField(
-        verbose_name="Número de punto de venta",
-        help_text="Los 2 dígitos que, junto con el número de almacén, identifican a este punto de venta en los folios de mostrador.",
+        verbose_name="Número de caja",
+        help_text="Los 2 dígitos que, junto con el número de sucursal en folios, forman la serie de "
+        "esta caja (01 = caja principal, como en el sistema anterior).",
     )
     nombre = models.CharField(max_length=200, verbose_name="Nombre")
     tipo = models.CharField(
@@ -262,6 +290,21 @@ class PuntoVenta(BaseAbstractModel):
         default=0,
         editable=False,
         verbose_name="Último consecutivo de pedido usado",
+    )
+    consecutivo_venta = models.PositiveIntegerField(
+        default=0,
+        editable=False,
+        verbose_name="Último consecutivo de nota de venta usado",
+    )
+    consecutivo_remision = models.PositiveIntegerField(
+        default=0,
+        editable=False,
+        verbose_name="Último consecutivo de remisión usado",
+    )
+    consecutivo_devolucion = models.PositiveIntegerField(
+        default=0,
+        editable=False,
+        verbose_name="Último consecutivo de devolución usado",
     )
 
     class Meta:
@@ -294,24 +337,60 @@ class PuntoVenta(BaseAbstractModel):
         if self.almacen_id and self.almacen.tipo != Almacen.Tipo.SUCURSAL:
             raise ValidationError({"almacen": "Los puntos de venta solo se configuran para sucursales, no para el CEDIS."})
 
+    # Igual que el sistema anterior (scv_web): folio = serie de la caja +
+    # letra del tipo de documento + consecutivo propio de esa caja y tipo,
+    # sin ceros a la izquierda y sin reiniciarse nunca (ej. 0101V711280).
+    # Los números se gastan aunque el documento se cancele después.
+    TIPOS_FOLIO = {
+        "cotizacion": ("C", "consecutivo_cotizacion"),
+        "pedido": ("P", "consecutivo_pedido"),
+        "venta": ("V", "consecutivo_venta"),
+        "remision": ("R", "consecutivo_remision"),
+        "devolucion": ("D", "consecutivo_devolucion"),
+    }
+
+    @property
+    def serie(self):
+        """Número de sucursal en folios + número de caja, p. ej. "0101"; vacío
+        si la sucursal todavía no tiene su número de folios."""
+        if not self.almacen.codigo_folio:
+            return ""
+        return f"{self.almacen.codigo_folio}{self.numero:02d}"
+
+    def tomar_siguiente_folio(self, tipo, existe=None):
+        """Incrementa el consecutivo de `tipo` (ver TIPOS_FOLIO) de este punto
+        de venta y regresa el folio armado. Debe llamarse con la fila ya
+        bloqueada (select_for_update) dentro de la misma transacción que
+        guarda el documento, para que dos documentos simultáneos de esta caja
+        nunca reciban el mismo número. `existe(folio)` -opcional- dice si ese
+        folio ya está ocupado (p. ej. por uno importado del sistema anterior
+        antes de sincronizar los consecutivos): se salta al siguiente, igual
+        que el reintento de scv_web."""
+        letra, campo = self.TIPOS_FOLIO[tipo]
+        if not self.serie:
+            raise ValidationError(
+                f"La sucursal {self.almacen.nombre} no tiene su número de sucursal en folios; "
+                "configúralo en Almacenes antes de registrar documentos."
+            )
+        while True:
+            setattr(self, campo, getattr(self, campo) + 1)
+            folio = f"{self.serie}{letra}{getattr(self, campo)}"
+            if existe is None or not existe(folio):
+                break
+        self.save(update_fields=[campo, "updated_at", "updated_by"])
+        return folio
+
     def tomar_siguiente_folio_cotizacion(self):
-        """Incrementa el consecutivo de cotizaciones de este punto de venta y
-        regresa el folio armado (número de almacén + número de punto de venta
-        + "C" + consecutivo). Debe llamarse con la fila ya bloqueada
-        (select_for_update) dentro de la misma transacción que crea la
-        cotización, para que dos cotizaciones grabadas al mismo tiempo en
-        este punto de venta nunca reciban el mismo consecutivo."""
-        self.consecutivo_cotizacion += 1
-        self.save(update_fields=["consecutivo_cotizacion", "updated_at", "updated_by"])
-        return f"{self.almacen.numero:02d}{self.numero:02d}C{self.consecutivo_cotizacion:07d}"
+        from apps.cotizaciones.models import Cotizacion
+
+        return self.tomar_siguiente_folio(
+            "cotizacion", existe=lambda f: Cotizacion.objects.filter(numero_documento=f).exists()
+        )
 
     def tomar_siguiente_folio_pedido(self):
-        """Igual que tomar_siguiente_folio_cotizacion, con su propio
-        consecutivo y la letra "P" en vez de "C" -así el folio de un pedido
-        nunca choca con el de una cotización del mismo punto de venta-."""
-        self.consecutivo_pedido += 1
-        self.save(update_fields=["consecutivo_pedido", "updated_at", "updated_by"])
-        return f"{self.almacen.numero:02d}{self.numero:02d}P{self.consecutivo_pedido:07d}"
+        from apps.pedidos.models import Pedido
+
+        return self.tomar_siguiente_folio("pedido", existe=lambda f: Pedido.objects.filter(numero_documento=f).exists())
 
 
 class Turno(BaseAbstractModel):

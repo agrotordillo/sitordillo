@@ -29,8 +29,14 @@
     <div>
       <label for="{{ form.numero.id_for_label }}" class="label">Número de almacén</label>
       {{ form.numero }}
-      <p class="mt-1.5 text-xs text-gray-400">Los 2 dígitos que identifican a este almacén en los folios de mostrador (cotizaciones, ventas).</p>
+      <p class="mt-1.5 text-xs text-gray-400">Identificador interno del almacén.</p>
       {% if form.numero.errors %}<p class="mt-1.5 text-xs text-red-600">{{ form.numero.errors.0 }}</p>{% endif %}
+    </div>
+    <div>
+      <label for="{{ form.codigo_folio.id_for_label }}" class="label">Número de sucursal en folios <span class="text-gray-400 font-normal">(solo sucursales)</span></label>
+      {{ form.codigo_folio }}
+      <p class="mt-1.5 text-xs text-gray-400">{{ form.codigo_folio.help_text }}</p>
+      {% if form.codigo_folio.errors %}<p class="mt-1.5 text-xs text-red-600">{{ form.codigo_folio.errors.0 }}</p>{% endif %}
     </div>
     <div class="md:col-span-2">
       <label for="{{ form.direccion.id_for_label }}" class="label">Dirección <span class="text-gray-400 font-normal">(opcional)</span></label>

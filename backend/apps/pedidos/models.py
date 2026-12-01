@@ -53,7 +53,7 @@ class Pedido(BaseAbstractModel):
         unique=True,
         editable=False,
         verbose_name="Número de pedido",
-        help_text="Folio para el cliente: número de almacén + número de punto de venta + \"P\" + consecutivo. Se genera solo al guardar y no se puede editar.",
+        help_text="Folio para el cliente, como en el sistema anterior: número de sucursal en folios + número de caja + \"P\" + consecutivo (ej. 0101P16805). Se genera solo al guardar y no se puede editar.",
     )
     fecha_pedido = models.DateTimeField(default=timezone.now, verbose_name="Fecha de pedido")
     observaciones = models.TextField(blank=True, verbose_name="Observaciones")

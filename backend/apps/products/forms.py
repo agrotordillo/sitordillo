@@ -99,6 +99,7 @@ class WarehouseForm(BaseModelForm):
         fields = [
             "nombre",
             "numero",
+            "codigo_folio",
             "tipo",
             "direccion",
             "impresora_nombre",

@@ -43,7 +43,7 @@ class Cotizacion(BaseAbstractModel):
         unique=True,
         editable=False,
         verbose_name="Número de cotización",
-        help_text="Folio para el cliente: número de almacén + número de punto de venta + consecutivo. Se genera solo al guardar y no se puede editar.",
+        help_text="Folio para el cliente, como en el sistema anterior: número de sucursal en folios + número de caja + letra + consecutivo (ej. 0101C1574). Se genera solo al guardar y no se puede editar.",
     )
     fecha_cotizacion = models.DateTimeField(default=timezone.now, verbose_name="Fecha de cotización")
     observaciones = models.TextField(blank=True, verbose_name="Observaciones")

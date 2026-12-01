@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import os
 import shutil
 import tempfile
 from datetime import date, datetime
@@ -664,3 +665,80 @@ class AnalisisVentasPrecioTests(TestCase):
 
         self.assertEqual(respuesta.status_code, 200)
         self.assertEqual(respuesta.context["agrupar"], "producto")
+
+
+class FoliosComoScvWebTests(TestCase):
+    """Folio = número de sucursal en folios + número de caja + letra del
+    tipo + consecutivo de esa caja, sin ceros (como scv_web): administración
+    sabe de qué sucursal salió una nota con solo verla."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.lerdo = Almacen.objects.create(nombre="LERDO", tipo=Almacen.Tipo.SUCURSAL, numero=6, codigo_folio="01")
+        cls.caja = PuntoVenta.objects.create(almacen=cls.lerdo, codigo="0101", numero=1, nombre="Caja principal")
+        cls.cliente = Cliente.objects.create(nombre="Cliente Prueba")
+        cls.efectivo = FormaPago.objects.get_or_create(clave="01", defaults={"descripcion": "Efectivo"})[0]
+        cls.cajero = User.objects.create_user(username="cajero", password="S3guridad!2026")
+
+    def setUp(self):
+        self.turno = Turno.objects.create(punto_venta=self.caja, usuario=self.cajero)
+
+    def _venta(self, **extra):
+        return Venta.objects.create(
+            cliente=self.cliente, almacen=self.lerdo, forma_pago=self.efectivo, turno=self.turno, **extra
+        )
+
+    def test_venta_y_remision_llevan_serie_de_la_caja_y_su_propio_consecutivo(self):
+        self.assertEqual(self._venta().folio, "0101V1")
+        self.assertEqual(self._venta().folio, "0101V2")
+        self.assertEqual(self._venta(es_remision=True).folio, "0101R1")
+
+    def test_salta_un_folio_ya_importado(self):
+        Venta.objects.create(cliente=self.cliente, almacen=self.lerdo, forma_pago=self.efectivo, folio="0101V1")
+
+        self.assertEqual(self._venta().folio, "0101V2")
+
+    def test_devolucion_usa_la_caja_de_la_venta_aunque_sea_importada(self):
+        importada = Venta.objects.create(
+            cliente=self.cliente, almacen=self.lerdo, forma_pago=self.efectivo, folio="0101V711279"
+        )
+
+        devolucion = DevolucionCliente.objects.create(venta=self._venta(), fecha=date(2026, 12, 1))
+        de_importada = DevolucionCliente.objects.create(venta=importada, fecha=date(2026, 12, 1))
+
+        self.assertEqual((devolucion.folio, de_importada.folio), ("0101D1", "0101D2"))
+
+    def test_sin_numero_de_sucursal_en_folios_no_se_registra(self):
+        Almacen.objects.filter(pk=self.lerdo.pk).update(codigo_folio="")
+
+        with self.assertRaisesMessage(ValidationError, "no tiene su número de sucursal en folios"):
+            self._venta()
+
+    def test_sucursal_nueva_propone_su_numero_si_esta_libre(self):
+        nueva = Almacen.objects.create(nombre="NUEVA", tipo=Almacen.Tipo.SUCURSAL, numero=21)
+        ocupado = Almacen.objects.create(nombre="OTRA", tipo=Almacen.Tipo.SUCURSAL, numero=1)
+
+        self.assertEqual((nueva.codigo_folio, ocupado.codigo_folio), ("21", ""))
+
+    def test_sincronizar_consecutivos_sigue_donde_se_quedo_scv_web(self):
+        from django.core.management import call_command
+
+        Venta.objects.create(cliente=self.cliente, almacen=self.lerdo, forma_pago=self.efectivo, folio="0101V711279")
+        directorio = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directorio)
+        catalogo = directorio / "punto_venta.sql"
+        catalogo.write_text(
+            "INSERT INTO `punto_venta` VALUES (42,'0101','CAJA  PRINCIPAL','COBRO',33,'SI','0101C',1573,"
+            "'0101P',16804,'0101D',1189,'0101V',711270,'0101F',11875,'0101R',30101,'0101NC',0,'NOTA_VENTA');\n",
+            encoding="utf-8",
+        )
+
+        call_command("sincronizar_consecutivos", catalogo=str(catalogo), aplicar=True, stdout=open(os.devnull, "w"))
+
+        self.caja.refresh_from_db()
+        self.assertEqual(
+            (self.caja.consecutivo_cotizacion, self.caja.consecutivo_pedido, self.caja.consecutivo_devolucion,
+             self.caja.consecutivo_remision, self.caja.consecutivo_venta),
+            (1573, 16804, 1189, 30101, 711279),
+        )
+        self.assertEqual(self._venta().folio, "0101V711280")

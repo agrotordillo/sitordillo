@@ -1,6 +1,7 @@
+import re
 from decimal import ROUND_HALF_UP, Decimal
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 from apps.core.models import BaseAbstractModel
 
@@ -157,6 +158,26 @@ class Venta(BaseAbstractModel):
 
     def get_folio_prefix(self):
         return "VTA"
+
+    def save(self, *args, **kwargs):
+        # Folio como en el sistema anterior: serie de la caja del turno + V
+        # (nota de venta) o R (remisión) + consecutivo, ver
+        # PuntoVenta.tomar_siguiente_folio. Sin turno (ventas importadas, que
+        # ya traen su folio) se queda el folio genérico de BaseAbstractModel.
+        if self.pk is None and not self.folio and self.turno_id:
+            from apps.products.models import PuntoVenta
+
+            with transaction.atomic():
+                punto_venta = (
+                    PuntoVenta.objects.select_for_update()
+                    .select_related("almacen")
+                    .get(pk=self.turno.punto_venta_id)
+                )
+                self.folio = punto_venta.tomar_siguiente_folio(
+                    "remision" if self.es_remision else "venta",
+                    existe=lambda f: Venta.objects.filter(folio=f).exists(),
+                )
+        super().save(*args, **kwargs)
 
     def get_slug_source(self):
         return f"{self.folio}-{self.cliente_id}"
@@ -550,6 +571,43 @@ class DevolucionCliente(BaseAbstractModel):
 
     def get_folio_prefix(self):
         return "DEV"
+
+    _SERIE_EN_FOLIO = re.compile(r"^(\d{2})(\d{2})[VR]\d+$")
+
+    def _punto_venta_de_la_venta(self):
+        """La caja que emitió la venta original: la de su turno o, si es una
+        venta importada sin turno, la que indica la serie de su folio
+        (0101V... -> sucursal 01, caja 01)."""
+        from apps.products.models import PuntoVenta
+
+        if self.venta.turno_id:
+            return self.venta.turno.punto_venta_id
+        coincide = self._SERIE_EN_FOLIO.match(self.venta.folio)
+        if not coincide:
+            return None
+        return (
+            PuntoVenta.objects.filter(almacen__codigo_folio=coincide.group(1), numero=int(coincide.group(2)))
+            .values_list("pk", flat=True)
+            .first()
+        )
+
+    def save(self, *args, **kwargs):
+        # Folio con la serie de la caja que emitió la venta + D +
+        # consecutivo, como en el sistema anterior (ver Venta.save).
+        if self.pk is None and not self.folio and self.venta_id:
+            from apps.products.models import PuntoVenta
+
+            punto_venta_id = self._punto_venta_de_la_venta()
+            if punto_venta_id:
+                with transaction.atomic():
+                    punto_venta = (
+                        PuntoVenta.objects.select_for_update().select_related("almacen").get(pk=punto_venta_id)
+                    )
+                    if punto_venta.serie:
+                        self.folio = punto_venta.tomar_siguiente_folio(
+                            "devolucion", existe=lambda f: DevolucionCliente.objects.filter(folio=f).exists()
+                        )
+        super().save(*args, **kwargs)
 
     def get_slug_source(self):
         return f"{self.folio}-{self.venta_id}"

@@ -75,7 +75,7 @@ class BuscarFolioPedidoForm(forms.Form):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["folio"].widget.attrs["class"] = "input"
-        self.fields["folio"].widget.attrs["placeholder"] = "Ej. 0101P0000001"
+        self.fields["folio"].widget.attrs["placeholder"] = "Ej. 0101P16805"
         self.fields["folio"].widget.attrs["autofocus"] = True
 
 

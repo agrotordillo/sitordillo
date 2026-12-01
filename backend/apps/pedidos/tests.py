@@ -82,7 +82,7 @@ class PedidoFlujoTests(TestCase):
 
         self.assertEqual(pedido.estatus, Pedido.Estatus.ABIERTO)
         self.assertEqual(pedido.almacen, self.almacen)
-        self.assertEqual(pedido.numero_documento, "0102P0000001")
+        self.assertEqual(pedido.numero_documento, "0102P1")
         self.assertEqual(pedido.detalles.get().precio_unitario, Decimal("500.00"))
         self.assertEqual(self._existencia(), Decimal("8"))
         apartados = {a.lote_id: a.cantidad for a in PedidoDetalleLote.objects.filter(detalle__pedido=pedido)}
