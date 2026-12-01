@@ -52,11 +52,24 @@ Desde `backend/`, con el entorno virtual del proyecto. Cada comando de importaci
    `python manage.py import_comisiones_excel` (por defecto el P43) y, como MIGUEL no viene en el
    P43, `python manage.py import_comisiones_excel --archivo "../datos/COMISIONES P36.xlsx" --hojas "MIGUEL RMZ"`.
    Las suplencias de semanas posteriores, del Excel de su semana (ver "Decisiones tomadas").
-9. `python manage.py import_legacy_existencias --corte 2026-10-26`
+9. `python manage.py import_legacy_existencias --corte 2026-10-26`. Para actualizar QA con una copia
+   más reciente, sobre un inventario que todavía es solo el inicial:
+   `python manage.py import_legacy_existencias --corte AAAA-MM-DD --reemplazar`.
+10. `python manage.py import_legacy_cuentas_por_pagar`: la cuenta por pagar de cada compra a crédito
+    importada (monto y vencimiento de su adeudo en scv_web) con su historial de pagos. Los pagos
+    INACTIVOS de scv_web (pendientes de nota de crédito) entran inactivos. Los adeudos sin compra en
+    sitordillo (anteriores a 2025, otros gastos) quedan fuera por ahora.
 
 Todos se pueden repetir sin duplicar: lo ya importado se salta y solo se agrega lo que falte.
 La excepción es el inventario inicial, que se niega si ya hay lotes (para agregar solo lo que
 faltó, mientras no haya operaciones: `--completar`).
+
+### Resultado con la copia del 30/11/2026 (local, 2026-12-01)
+
+- Productos nuevos: 23. Compras: 6,025. Ventas: 740,751 (35,836 nuevas, 20 devoluciones nuevas).
+- Cuentas por pagar: 5,990 (5,715 pagadas, 69 parciales, 206 pendientes), 4,091 recibos y 6,251 pagos;
+  saldo pendiente $4,304,878.96, igual al de scv_web.
+- Inventario inicial reemplazado: 6,915 lotes, $12,011,813.90.
 
 ### Resultado esperado (corte 26/10/2026)
 

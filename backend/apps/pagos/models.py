@@ -58,6 +58,15 @@ class CuentaPorPagar(BaseAbstractModel):
         verbose_name="Estatus",
     )
     observaciones = models.TextField(blank=True, verbose_name="Observaciones")
+    id_legado = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        unique=True,
+        editable=False,
+        verbose_name="Clave en el sistema anterior",
+        help_text="adeudo.id de scv_web cuando la cuenta es de una compra histórica (ver "
+        "pagos.management.commands.import_legacy_cuentas_por_pagar); vacío en las generadas aquí.",
+    )
 
     class Meta:
         verbose_name = "Cuenta por pagar"
@@ -179,6 +188,14 @@ class ReciboPago(BaseAbstractModel):
         max_length=50, blank=True, verbose_name="Número de cheque o nota de crédito"
     )
     observaciones = models.TextField(blank=True, verbose_name="Observaciones")
+    id_legado = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        unique=True,
+        editable=False,
+        verbose_name="Clave en el sistema anterior",
+        help_text="pago.id de scv_web cuando el recibo es un pago histórico; vacío en los registrados aquí.",
+    )
 
     class Meta:
         verbose_name = "Recibo de pago"
@@ -300,6 +317,15 @@ class Pago(BaseAbstractModel):
         max_digits=12, decimal_places=2, default=Decimal("0.00"), verbose_name="Monto de descuento"
     )
     observaciones = models.TextField(blank=True, verbose_name="Observaciones")
+    id_legado = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        unique=True,
+        editable=False,
+        verbose_name="Clave en el sistema anterior",
+        help_text="pago_detalles.id de scv_web (lo que un pago aplicó a una compra) cuando el pago es "
+        "histórico; vacío en los registrados aquí.",
+    )
 
     class Meta:
         verbose_name = "Pago a proveedor"

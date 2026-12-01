@@ -16,7 +16,9 @@ Decisiones del usuario (2026-10-27):
     producción, sobre una base sin inventario: si ya hay lotes, el comando se
     niega, porque sumaría la misma mercancía dos veces. Con --completar
     agrega solo los productos y almacenes que faltaron, mientras el inventario
-    siga siendo solo el inicial (sin ninguna operación encima).
+    siga siendo solo el inicial (sin ninguna operación encima). Con
+    --reemplazar, en esa misma condición, cambia el inventario inicial por el
+    de un corte más reciente (para actualizar QA con una copia nueva).
 """
 from datetime import datetime, time
 from decimal import Decimal
@@ -46,6 +48,11 @@ class Command(BaseCommand):
             "existían y se dieron de alta con import_legacy_productos --solo-nuevos). Solo si todavía no hubo "
             "ninguna operación de inventario.",
         )
+        parser.add_argument(
+            "--reemplazar", action="store_true",
+            help="Reemplaza el inventario inicial ya cargado por el de este corte (p. ej. al traer una copia más "
+            "reciente de scv_web a QA). Solo si todavía no hubo ninguna operación de inventario.",
+        )
 
     def handle(self, *args, **options):
         try:
@@ -53,12 +60,15 @@ class Command(BaseCommand):
         except ValueError as exc:
             raise CommandError("--corte debe ser una fecha AAAA-MM-DD.") from exc
         dry_run = options["dry_run"]
-        ya_cargados, siguiente = set(), 1
+        if options["completar"] and options["reemplazar"]:
+            raise CommandError("Usa --completar o --reemplazar, no los dos.")
+        ya_cargados, siguiente, a_reemplazar = set(), 1, 0
         if Lote.objects.exists():
-            if not options["completar"]:
+            if not (options["completar"] or options["reemplazar"]):
                 raise CommandError(
                     "Ya hay inventario en sitordillo: el inventario inicial solo se carga sobre una base sin lotes "
-                    "(sumaría la misma mercancía dos veces). Para agregar solo lo que faltó, usa --completar."
+                    "(sumaría la misma mercancía dos veces). Para agregar solo lo que faltó, usa --completar; para "
+                    "cambiarlo por el de un corte más reciente, --reemplazar."
                 )
             if (
                 Lote.objects.exclude(numero_lote=NUMERO_LOTE).exists()
@@ -66,10 +76,14 @@ class Command(BaseCommand):
             ):
                 raise CommandError(
                     "Ya hubo operaciones sobre el inventario (ventas, compras, traspasos o ajustes): el inventario "
-                    "inicial ya no se puede completar desde scv_web; captura lo que falte con un movimiento de almacén."
+                    "inicial ya no se puede completar ni reemplazar desde scv_web; captura lo que falte con un "
+                    "movimiento de almacén."
                 )
-            ya_cargados = set(Lote.objects.values_list("almacen_id", "producto_id"))
-            siguiente = Lote.objects.filter(folio__startswith="LOTI-").count() + 1
+            if options["reemplazar"]:
+                a_reemplazar = Lote.objects.count()
+            else:
+                ya_cargados = set(Lote.objects.values_list("almacen_id", "producto_id"))
+                siguiente = Lote.objects.filter(folio__startswith="LOTI-").count() + 1
 
         try:
             with transaction.atomic():
@@ -129,6 +143,11 @@ class Command(BaseCommand):
 
         if not dry_run:
             with transaction.atomic():
+                if a_reemplazar:
+                    # El inventario inicial anterior: sus movimientos (MOVI-) y
+                    # sus lotes; sin operaciones encima, nada más los usa.
+                    MovimientoInventario.objects.filter(folio__startswith="MOVI-").delete()
+                    Lote.objects.filter(numero_lote=NUMERO_LOTE).delete()
                 creados = Lote.objects.bulk_create(lotes, batch_size=1000)
                 MovimientoInventario.objects.bulk_create(
                     [
@@ -145,6 +164,9 @@ class Command(BaseCommand):
 
         if dry_run:
             self.stdout.write(self.style.WARNING("Dry-run: no se escribió nada."))
+        if a_reemplazar:
+            accion = "Se reemplazarían" if dry_run else "Se reemplazaron"
+            self.stdout.write(f"{accion} los {a_reemplazar:,} lotes del inventario inicial anterior.")
         if almacenes.creados:
             accion = "Se crearían" if dry_run else "Se crearon"
             self.stdout.write(f"{accion} {len(almacenes.creados)} almacenes inactivos: " + "; ".join(almacenes.creados))

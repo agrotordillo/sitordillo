@@ -14,6 +14,8 @@ Qué se exporta, desde --desde (por defecto 2025-01-01):
   - devoluciones: notas de devolución activas.
   - compras: gastos activos de la cuenta 2999 "MATERIALES PARA VENTA
     (ALMACEN)", que es donde scv_web registra la entrada por compra.
+  - cuentas_por_pagar y pagos_proveedor: el adeudo de cada compra a crédito y
+    los pagos que se le aplicaron (import_legacy_cuentas_por_pagar).
   - asociados: los clientes y proveedores de esos documentos.
   - vendedores: los usuarios de scv_web a los que se atribuye cada venta, para
     las comisiones (ver scv_web.VendedoresLegado).
@@ -22,7 +24,8 @@ Qué se exporta, desde --desde (por defecto 2025-01-01):
     de --desde: es el saldo de toda la historia.
   - catalogos/*.sql: volcado actual de producto, marca, categoría, línea,
     clase y unidad (con mariadb-dump), para dar de alta los productos que se
-    crearon en scv_web después del volcado original.
+    crearon en scv_web después del volcado original; y punto_venta, con el
+    último número de cada serie de folios (sincronizar_consecutivos).
 """
 import subprocess
 from pathlib import Path
@@ -34,7 +37,7 @@ from apps.core.scv_web import DATA_DIR
 CUENTA_COMPRAS = "2999"
 # Producto y sus catálogos, para dar de alta los productos nuevos de scv_web
 # (import_legacy_productos --solo-nuevos).
-TABLAS_CATALOGO = ["marca", "categoria", "linea", "clase", "unidad_medida", "producto"]
+TABLAS_CATALOGO = ["marca", "categoria", "linea", "clase", "unidad_medida", "producto", "punto_venta"]
 
 
 def t(campo):
@@ -99,6 +102,25 @@ CONSULTAS = {
         JOIN gasto_detalles d ON d.id_gasto = g.id
         LEFT JOIN producto pr ON pr.id = d.id_producto
         WHERE {COMPRAS_WHERE} ORDER BY d.id_gasto, d.id""",
+    # Lo que se debe de cada compra (adeudo) y lo que cada pago le aplicó, con
+    # la forma de pago de mayor importe de ese pago. Los pagos INACTIVOS
+    # (pendientes de nota de crédito) no cuentan en el saldo del adeudo.
+    "cuentas_por_pagar": f"""
+        SELECT g.id, ad.id, ad.fecha, ad.fecha_vencimiento, ad.importe_adeudo, ad.estado
+        FROM {COMPRAS_JOIN}
+        JOIN adeudo ad ON ad.id = g.id_adeudo
+        WHERE {COMPRAS_WHERE} ORDER BY g.id""",
+    "pagos_proveedor": f"""
+        SELECT pd.id, p.id, g.id, p.fecha, p.estado, pd.importe, IFNULL(mp.sat_cfdi_3_3_c_formapago, ''),
+               {t('mp.descripcion')}, {t('pm.referencia_pago')}
+        FROM {COMPRAS_JOIN}
+        JOIN pago_detalles pd ON pd.id_adeudo = g.id_adeudo
+        JOIN pago p ON p.id = pd.id_pago
+        LEFT JOIN pago_metodos pm ON pm.id = (
+            SELECT pm2.id FROM pago_metodos pm2 WHERE pm2.id_pago = p.id ORDER BY pm2.importe DESC, pm2.id LIMIT 1
+        )
+        LEFT JOIN metodo_pago mp ON mp.id = pm.id_metodo_pago
+        WHERE {COMPRAS_WHERE} AND p.estado <> 'CANCELADO' ORDER BY p.id, pd.id""",
     "asociados": f"""
         SELECT a.id, a.tipo, {t('a.rfc')}, {t('a.nombre_fiscal')}, {t('a.nombre_comercial')},
                {t('a.nombre_contacto')}, a.descuento, a.credito_autorizado, a.limite_credito, a.dias_credito,

@@ -737,6 +737,13 @@ ARCHIVOS_SCV_WEB = {
         [2, 700, "NO-EXISTE", "1.000", "10.000000", "10.000000"],
         [3, 701, "PAN4", "1.000", "30.000000", "30.000000"],
     ],
+    # El adeudo de la compra a crédito 700 y lo que le aplicaron dos pagos:
+    # una transferencia y una nota de crédito todavía INACTIVA.
+    "cuentas_por_pagar": [[700, 9001, "2025-01-02 00:00:00", "2025-02-01 00:00:00", "12600.000000", "ACTIVO"]],
+    "pagos_proveedor": [
+        [1, 501, 700, "2025-01-15 10:00:00", "ACTIVO", "10000.000000", "03", "TRANSFERENCIA", "REF-1"],
+        [2, 502, 700, "2025-01-20 10:00:00", "INACTIVO", "2600.000000", "99", "NOTA DE CRÉDITO", "NC-9"],
+    ],
     # almacén, código, existencia, costo actual en scv_web.
     "existencias": [
         ["02", "MAIQ", "120.500", "6.650000"],
@@ -1203,6 +1210,65 @@ class ImportacionScvWebTests(TestCase):
         self._importar("import_legacy_ventas")
         self._importar("import_legacy_existencias", corte="2026-10-26", completar=True)
         self.assertEqual((venta.detalles.count(), Lote.objects.count()), (2, 3))
+
+    def _reescribir(self, nombre, filas):
+        with open(f"{self.directorio}/{nombre}.tsv", "w", encoding="utf8", newline="") as archivo:
+            archivo.writelines("\t".join(str(v) for v in fila) + "\n" for fila in filas)
+
+    def test_la_compra_a_credito_trae_su_cuenta_por_pagar_y_sus_pagos(self):
+        from apps.pagos.models import CuentaPorPagar, Pago
+
+        self._importar("import_legacy_compras")
+        salida = self._importar("import_legacy_cuentas_por_pagar")
+
+        cuenta = CuentaPorPagar.objects.get(orden_compra__id_legado=700)
+        self.assertEqual(
+            (cuenta.monto_total, cuenta.fecha_vencimiento, cuenta.estatus, cuenta.saldo_pendiente),
+            (Decimal("12600.00"), date(2025, 2, 1), CuentaPorPagar.Estatus.PARCIAL, Decimal("2600.00")),
+        )
+        transferencia, nota = cuenta.pagos.order_by("id_legado")
+        self.assertEqual(
+            (transferencia.forma_pago.clave, transferencia.is_active, transferencia.recibo.proveedor),
+            ("03", True, cuenta.orden_compra.proveedor),
+        )
+        self.assertIn("REF-1", transferencia.observaciones)
+        # La nota de crédito inactiva no cuenta en el saldo, como en scv_web.
+        self.assertEqual((nota.forma_pago.clave, nota.numero_referencia, nota.is_active), ("17", "NC-9", False))
+        self.assertIn("saldo pendiente=$2,600.00", salida)
+
+        # Reimportar no duplica; la nota se activó y la transferencia se canceló.
+        filas = [list(f) for f in ARCHIVOS_SCV_WEB["pagos_proveedor"]]
+        filas[1][4] = "ACTIVO"
+        self._reescribir("pagos_proveedor", filas[1:])
+        salida = self._importar("import_legacy_cuentas_por_pagar")
+
+        self.assertIn("Pagos activados=1 desactivados=0 quitados por cancelados en scv_web=1", salida)
+        cuenta.refresh_from_db()
+        self.assertEqual((cuenta.pagos.count(), cuenta.saldo_pendiente), (1, Decimal("10000.00")))
+        self.assertEqual(CuentaPorPagar.objects.count(), 1)
+        # La compra de contado no lleva cuenta por pagar.
+        self.assertFalse(Pago.objects.filter(cuenta_por_pagar__orden_compra__id_legado=701).exists())
+
+    def test_reemplazar_cambia_el_inventario_inicial_por_el_de_un_corte_nuevo(self):
+        from apps.inventario.models import MovimientoInventario
+        from apps.inventario.services import registrar_salida
+
+        self._importar("import_legacy_existencias", corte="2026-10-26")
+        filas = [list(f) for f in ARCHIVOS_SCV_WEB["existencias"]]
+        filas[0][2] = "80.000"  # la existencia del maíz en BODEGA SUR al corte nuevo
+        with open(f"{self.directorio}/existencias.tsv", "w", encoding="utf8", newline="") as archivo:
+            archivo.writelines("\t".join(str(v) for v in fila) + "\n" for fila in filas)
+
+        salida = self._importar("import_legacy_existencias", corte="2026-11-30", reemplazar=True)
+
+        self.assertIn("Se reemplazaron los 2 lotes del inventario inicial anterior", salida)
+        bodega = Lote.objects.get(almacen__nombre="BODEGA SUR")
+        self.assertEqual((bodega.cantidad_disponible, bodega.fecha_ingreso), (Decimal("80.00"), date(2026, 11, 30)))
+        self.assertEqual((Lote.objects.count(), MovimientoInventario.objects.count()), (2, 2))
+        # Con operaciones encima ya no se puede reemplazar.
+        registrar_salida(self.maiz, bodega.almacen, Decimal("1"), motivo="Venta")
+        with self.assertRaisesMessage(CommandError, "Ya hubo operaciones sobre el inventario"):
+            self._importar("import_legacy_existencias", corte="2026-11-30", reemplazar=True)
 
     def test_completar_el_inventario_se_niega_si_ya_hubo_operaciones(self):
         from apps.inventario.services import registrar_salida
