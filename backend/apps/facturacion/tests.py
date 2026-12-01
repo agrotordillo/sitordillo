@@ -18,7 +18,7 @@ from apps.facturacion.facturama_client import FacturamaError, _fallo_antes_de_en
 from apps.facturacion.models import Factura, FacturaGlobal
 from apps.fiscal.models import FormaPago, MetodoPago, UsoCFDI
 from apps.products.models import Almacen, Producto, PuntoVenta, Turno
-from apps.ventas.models import Venta
+from apps.ventas.models import Venta, VentaDetalle
 
 User = get_user_model()
 
@@ -47,7 +47,7 @@ class TimbradoTests(TestCase):
     def setUp(self):
         venta = Venta.objects.create(cliente=self.cliente, almacen=self.sucursal, forma_pago=self.efectivo)
         self.factura = Factura.objects.create(
-            venta=venta, serie="A", numero_folio=7, uso_cfdi=self.uso, metodo_pago=self.pue, lugar_expedicion="86000",
+            venta=venta, cliente=self.cliente, serie="A", numero_folio=7, uso_cfdi=self.uso, metodo_pago=self.pue, lugar_expedicion="86000",
         )
         parche_payload = mock.patch.object(factura_service, "construir_payload_cfdi", return_value={})
         parche_cliente = mock.patch.object(factura_service, "FacturamaClient")
@@ -306,3 +306,135 @@ class DescuentoEnCFDITests(SimpleTestCase):
         item = factura_service._construir_item_cfdi_global(venta)
         self.assertEqual((item["Subtotal"], item["Discount"], item["Total"]), (100.0, 10.0, 104.4))
         self.assertEqual(item["Taxes"][0]["Base"], 90.0)
+
+
+class FacturarDespuesTests(TestCase):
+    """El cliente regresa otro día por su factura: una venta a Público en
+    general se factura a su nombre (sin cambiar la venta), una remisión
+    solo si todos sus productos son fiscales (con clave SAT), y una venta
+    ya declarada en una factura global timbrada no se factura aparte."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from apps.fiscal.models import ClaveProdServSAT, ClaveUnidadSAT, RegimenFiscal
+
+        cls.sucursal = Almacen.objects.create(nombre="Sucursal Centro", tipo=Almacen.Tipo.SUCURSAL, numero=1)
+        cls.caja = PuntoVenta.objects.create(almacen=cls.sucursal, codigo="C1", numero=1, nombre="Caja 1")
+        regimen = RegimenFiscal.objects.get_or_create(clave="612", defaults={"descripcion": "PF actividad empresarial"})[0]
+        # Lo crea una migración de clientes.
+        cls.publico = Cliente.publico_general()
+        Cliente.objects.filter(pk=cls.publico.pk).update(
+            rfc="XAXX010101000", nombre_fiscal="PUBLICO EN GENERAL", regimen_fiscal=regimen, codigo_postal="86000",
+        )
+        cls.publico.refresh_from_db()
+        cls.cliente = Cliente.objects.create(
+            nombre="Juan Pérez", rfc="PEJJ800101AB1", nombre_fiscal="JUAN PEREZ", regimen_fiscal=regimen,
+            codigo_postal="86000",
+        )
+        cls.sin_datos = Cliente.objects.create(nombre="Sin RFC")
+        cls.efectivo = FormaPago.objects.get_or_create(clave="01", defaults={"descripcion": "Efectivo"})[0]
+        cls.uso = UsoCFDI.objects.get_or_create(clave="G03", defaults={"descripcion": "Gastos en general"})[0]
+        cls.pue = MetodoPago.objects.get_or_create(clave="PUE", defaults={"descripcion": "Pago en una exhibición"})[0]
+        clave = ClaveProdServSAT.objects.get_or_create(clave="10121800", defaults={"descripcion": "Alimento"})[0]
+        unidad = ClaveUnidadSAT.objects.get_or_create(clave="H87", defaults={"nombre": "Pieza"})[0]
+        cls.fiscal = Producto.objects.create(
+            nombre="Croqueta", sku="CRQ", precio_venta=Decimal("100.00"),
+            clave_prod_serv_sat=clave, clave_unidad_sat=unidad,
+        )
+        cls.no_fiscal = Producto.objects.create(nombre="Granel", sku="GRN", precio_venta=Decimal("50.00"))
+        cls.admin = User.objects.create_superuser(username="admin", password="S3guridad!2026")
+        from apps.facturacion.models import Empresa
+
+        Empresa.objects.create(
+            rfc="EKU9003173C9", nombre_fiscal="ESCUELA KEMPER URGATE", regimen_fiscal=regimen,
+            codigo_postal="86000", serie_default="A",
+        )
+
+    def _venta(self, cliente, producto=None, es_remision=False, turno=None):
+        venta = Venta.objects.create(
+            cliente=cliente, almacen=self.sucursal, forma_pago=self.efectivo, es_remision=es_remision, turno=turno,
+        )
+        VentaDetalle.objects.create(
+            venta=venta, producto=producto or self.fiscal, cantidad=1, precio_unitario=Decimal("100.00"),
+        )
+        return venta
+
+    def _facturar(self, venta, cliente=None):
+        return factura_service.generar_factura(
+            venta, cliente=cliente, uso_cfdi=self.uso, metodo_pago=self.pue,
+        )
+
+    def test_venta_a_publico_se_factura_al_cliente_que_regresa(self):
+        venta = self._venta(self.publico)
+
+        factura = self._facturar(venta, cliente=self.cliente)
+
+        self.assertEqual(factura.cliente, self.cliente)
+        venta.refresh_from_db()
+        self.assertEqual(venta.cliente, self.publico)
+        payload = factura_service.construir_payload_cfdi(factura)
+        self.assertEqual(payload["Receiver"]["Rfc"], "PEJJ800101AB1")
+
+    def test_no_se_factura_aparte_a_publico_en_general(self):
+        with self.assertRaisesMessage(Exception, "factura global del turno"):
+            self._facturar(self._venta(self.publico))
+
+    def test_receptor_sin_datos_fiscales_dice_que_falta(self):
+        with self.assertRaisesMessage(Exception, "falta: RFC, nombre fiscal, régimen fiscal, código postal"):
+            self._facturar(self._venta(self.publico), cliente=self.sin_datos)
+
+    def test_remision_con_productos_fiscales_si_se_factura(self):
+        factura = self._facturar(self._venta(self.cliente, es_remision=True))
+
+        self.assertEqual(factura.cliente, self.cliente)
+
+    def test_remision_con_producto_sin_clave_sat_no_se_factura(self):
+        with self.assertRaisesMessage(Exception, "solo se facturan remisiones con productos fiscales"):
+            self._facturar(self._venta(self.cliente, producto=self.no_fiscal, es_remision=True))
+
+    def _global(self, estatus, ventas):
+        turno = Turno.objects.create(punto_venta=self.caja, usuario=self.admin)
+        factura_global = FacturaGlobal.objects.create(
+            turno=turno, serie="AG", numero_folio=FacturaGlobal.objects.count() + 100, metodo_pago=self.pue,
+            forma_pago=self.efectivo, lugar_expedicion="86000", periodo_mes="11", periodo_anio=2026,
+            estatus=estatus, fecha_timbrado=timezone.now(),
+        )
+        Venta.objects.filter(pk__in=[v.pk for v in ventas]).update(factura_global=factura_global)
+        return factura_global
+
+    def test_venta_en_global_timbrada_se_bloquea(self):
+        venta = self._venta(self.publico)
+        self._global(FacturaGlobal.Estatus.TIMBRADA, [venta])
+
+        with self.assertRaisesMessage(ValueError, "ya quedó incluida en la factura global"):
+            self._facturar(venta, cliente=self.cliente)
+        self.assertFalse(Factura.objects.exists())
+
+        self.client.force_login(self.admin)
+        respuesta = self.client.get(reverse("facturacion:factura-generar", args=[venta.pk]))
+        self.assertRedirects(respuesta, reverse("ventas:venta-list"), fetch_redirect_response=False)
+
+    def test_venta_en_global_sin_timbrar_sale_de_ella(self):
+        venta = self._venta(self.publico)
+        otra = self._venta(self.publico)
+        factura_global = self._global(FacturaGlobal.Estatus.BORRADOR, [venta, otra])
+
+        self._facturar(venta, cliente=self.cliente)
+
+        venta.refresh_from_db()
+        self.assertIsNone(venta.factura_global)
+        self.assertEqual(list(factura_global.ventas.all()), [otra])
+
+    def test_pantalla_de_facturar_pide_buscar_al_cliente_si_fue_a_publico(self):
+        venta = self._venta(self.publico)
+        self.client.force_login(self.admin)
+
+        respuesta = self.client.get(reverse("facturacion:factura-generar", args=[venta.pk]))
+        self.assertContains(respuesta, "Busca al cliente que pide la factura")
+        self.assertIsNone(respuesta.context["form"].initial.get("cliente"))
+
+        respuesta = self.client.post(reverse("facturacion:factura-generar", args=[venta.pk]), {
+            "cliente": self.cliente.pk, "uso_cfdi": self.uso.pk, "metodo_pago": self.pue.pk,
+        })
+        self.assertRedirects(respuesta, reverse("facturacion:factura-list"), fetch_redirect_response=False)
+        self.assertEqual(Factura.objects.get().cliente, self.cliente)

@@ -1,5 +1,6 @@
 {% extends "core/layouts/_main_form_layout.html" %}
 {% load core_extras %}
+{% load static %}
 {% block title %}Generar factura{% endblock title %}
 {% block title_layout %}Generar factura{% endblock title_layout %}
 {% block breadcrumbs %}
@@ -15,10 +16,16 @@
 {% endblock breadcrumbs %}
 {% block main_content %}
 <p class="text-sm text-gray-500 mb-4">
-  Venta <span class="font-medium text-gray-700">{{ venta.folio }}</span> ·
-  Cliente <span class="font-medium text-gray-700">{{ venta.cliente.display_name }}</span> ·
+  {% if venta.es_remision %}Remisión{% else %}Venta{% endif %} <span class="font-medium text-gray-700">{{ venta.folio }}</span> ·
+  {{ venta.fecha_venta|date:"d/m/Y H:i" }} ·
+  Cliente de la venta <span class="font-medium text-gray-700">{{ venta.cliente.display_name }}</span> ·
   Total <span class="font-medium text-gray-700">${{ venta.total|moneda }}</span>
 </p>
+{% if es_publico %}
+<div class="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
+  Esta venta se cobró a Público en general. Busca al cliente que pide la factura; la venta no cambia, solo la factura sale a su nombre.
+</div>
+{% endif %}
 
 <form data-borrador method="post">
   {% csrf_token %}
@@ -28,6 +35,16 @@
   </div>
   {% endif %}
   <div class="grid gap-4 sm:grid-cols-2">
+    <div class="sm:col-span-2">
+      <label for="{{ form.cliente.id_for_label }}" class="label">Facturar a</label>
+      <div class="flex items-center gap-2">
+        {% include "clientes/includes/_cliente_search_field.html" %}
+        <a href="{% url 'clientes:cliente-create' %}" target="_blank" rel="noopener" class="btn-icon-outline" aria-label="Crear nuevo cliente" title="Crear nuevo cliente (se abre en una pestaña nueva)">
+          <svg class="w-5 h-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path d="M10 4.75a.75.75 0 0 1 .75.75v3.75h3.75a.75.75 0 0 1 0 1.5H10.75v3.75a.75.75 0 0 1-1.5 0V10.75H5.5a.75.75 0 0 1 0-1.5h3.75V5.5A.75.75 0 0 1 10 4.75Z" /></svg>
+        </a>
+      </div>
+      <p class="mt-1 text-xs text-gray-400">Por nombre, RFC o folio. Debe tener RFC, nombre fiscal, régimen fiscal y código postal.</p>
+    </div>
     <div>
       <label for="{{ form.uso_cfdi.id_for_label }}" class="label">Uso de CFDI</label>
       {{ form.uso_cfdi }}
@@ -53,3 +70,6 @@
   </div>
 </form>
 {% endblock main_content %}
+{% block extra_js %}
+<script src="{% static 'js/modules/forms/cliente-search.js' %}"></script>
+{% endblock extra_js %}

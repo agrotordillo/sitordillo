@@ -7,6 +7,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.generic import ListView
 
+from apps.clientes.models import Cliente
 from apps.core.errores import ERRORES_DE_NEGOCIO, mensajes_de_error
 from apps.core.scoping import almacenes_visibles
 from apps.fiscal.models import MetodoPago
@@ -16,6 +17,7 @@ from apps.facturacion.facturama_client import FacturamaError
 from apps.facturacion.forms import GenerarFacturaForm
 from apps.facturacion.models import Factura, FacturaGlobal
 from apps.facturacion.factura_service import (
+    bloqueo_por_factura_global,
     cancelar_factura,
     generar_factura,
     generar_factura_global,
@@ -44,7 +46,7 @@ class FacturaListView(PermissionRequiredMixin, ListView):
     extra_context = {"active_module": "sales"}
 
     def get_queryset(self):
-        return _facturas_visibles(self.request.user).select_related("venta", "venta__cliente")
+        return _facturas_visibles(self.request.user).select_related("venta", "cliente")
 
 
 @permission_required("facturacion.add_factura", raise_exception=True)
@@ -58,9 +60,14 @@ def generar_factura_view(request, venta_pk):
     if hasattr(venta, "factura"):
         messages.info(request, "Esta venta ya tiene una factura generada.")
         return redirect("ventas:venta-list")
-    if venta.es_remision:
-        messages.error(request, "Esta venta es una remisión; nunca se le genera factura.")
+    # Una remisión sí se puede facturar si el cliente la pide, siempre que
+    # todos sus productos sean fiscales (con clave SAT, ver Factura.clean).
+    if motivo := bloqueo_por_factura_global(venta):
+        messages.error(request, motivo)
         return redirect("ventas:venta-list")
+
+    publico = Cliente.publico_general()
+    es_publico = publico is not None and venta.cliente_id == publico.pk
 
     if request.method == "POST":
         form = GenerarFacturaForm(request.POST)
@@ -68,6 +75,7 @@ def generar_factura_view(request, venta_pk):
             try:
                 factura = generar_factura(
                     venta,
+                    cliente=form.cleaned_data["cliente"],
                     uso_cfdi=form.cleaned_data["uso_cfdi"],
                     metodo_pago=form.cleaned_data["metodo_pago"],
                     serie=form.cleaned_data["serie"] or None,
@@ -81,8 +89,12 @@ def generar_factura_view(request, venta_pk):
                 return redirect("facturacion:factura-list")
     else:
         initial = {}
-        if venta.cliente.uso_cfdi_id:
-            initial["uso_cfdi"] = venta.cliente.uso_cfdi_id
+        # A Público en general no se factura aparte: el cajero busca al
+        # cliente que vino por su factura.
+        if not es_publico:
+            initial["cliente"] = venta.cliente_id
+            if venta.cliente.uso_cfdi_id:
+                initial["uso_cfdi"] = venta.cliente.uso_cfdi_id
         pue = MetodoPago.objects.filter(clave="PUE").first()
         if pue:
             initial["metodo_pago"] = pue.id
@@ -91,7 +103,7 @@ def generar_factura_view(request, venta_pk):
     return render(
         request,
         "facturacion/generar_factura_form.html",
-        {"venta": venta, "form": form, "active_module": "sales"},
+        {"venta": venta, "form": form, "es_publico": es_publico, "active_module": "sales"},
     )
 
 

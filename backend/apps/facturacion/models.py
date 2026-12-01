@@ -4,6 +4,11 @@ from django.db import models, transaction
 from apps.core.models import BaseAbstractModel
 from apps.core.validators import RFC_PATTERN
 
+# RFC genérico que exige el SAT como receptor de una factura global (CFDI
+# que concentra las ventas a clientes sin RFC propio, "Público en
+# general"). Nunca es el RFC de un cliente real.
+RFC_PUBLICO_GENERAL = "XAXX010101000"
+
 
 class Empresa(BaseAbstractModel):
     """Datos fiscales propios del negocio (el Emisor de cada CFDI).
@@ -130,6 +135,15 @@ class Factura(SerieFolioMixin, BaseAbstractModel):
         related_name="factura",
         verbose_name="Venta",
     )
+    cliente = models.ForeignKey(
+        "clientes.Cliente",
+        on_delete=models.PROTECT,
+        related_name="facturas",
+        verbose_name="Cliente (receptor)",
+        help_text="A quién se factura. Normalmente el cliente de la venta, pero una venta a "
+        "Público en general se factura al cliente que regresa a pedirla después, sin cambiar "
+        "la venta (sus precios, comisiones y reportes siguen como se cobró).",
+    )
     serie = models.CharField(max_length=10, verbose_name="Serie")
     numero_folio = models.PositiveIntegerField(verbose_name="Folio")
     uso_cfdi = models.ForeignKey(
@@ -173,7 +187,7 @@ class Factura(SerieFolioMixin, BaseAbstractModel):
         ]
 
     def __str__(self):
-        return f"{self.serie_folio} · {self.venta.cliente.display_name}"
+        return f"{self.serie_folio} · {self.cliente.display_name}"
 
     def get_folio_prefix(self):
         return "FAC"
@@ -194,11 +208,29 @@ class Factura(SerieFolioMixin, BaseAbstractModel):
         if not self.venta_id:
             return
 
-        cliente = self.venta.cliente
-        if not cliente.facturable:
+        if not self.cliente_id:
+            raise ValidationError({"cliente": "Elige a qué cliente se factura."})
+        cliente = self.cliente
+        faltantes = [
+            nombre
+            for nombre, valor in (
+                ("RFC", cliente.rfc),
+                ("nombre fiscal", cliente.nombre_fiscal),
+                ("régimen fiscal", cliente.regimen_fiscal_id),
+                ("código postal", cliente.codigo_postal),
+            )
+            if not valor
+        ]
+        if faltantes:
             raise ValidationError(
-                "El cliente de esta venta no tiene datos fiscales completos "
-                "(RFC, nombre fiscal, régimen fiscal)."
+                f"El cliente {cliente.display_name} no tiene datos fiscales completos (falta: "
+                + ", ".join(faltantes)
+                + "). Complétalos en su ficha y vuelve a intentarlo."
+            )
+        if cliente.rfc.upper() == RFC_PUBLICO_GENERAL:
+            raise ValidationError(
+                "No se genera factura individual a Público en general: esas ventas van en la "
+                "factura global del turno. Elige al cliente que pide la factura."
             )
 
         productos_sin_clave = [
@@ -207,10 +239,13 @@ class Factura(SerieFolioMixin, BaseAbstractModel):
             if not d.producto.clave_prod_serv_sat_id or not d.producto.clave_unidad_sat_id
         ]
         if productos_sin_clave:
-            raise ValidationError(
-                "Estos productos no tienen clave SAT asignada (producto/servicio y/o unidad): "
-                + ", ".join(productos_sin_clave)
+            prefijo = (
+                "Esta remisión no se puede facturar: solo se facturan remisiones con productos "
+                "fiscales, y estos no tienen clave SAT (producto/servicio y/o unidad): "
+                if self.venta.es_remision
+                else "Estos productos no tienen clave SAT asignada (producto/servicio y/o unidad): "
             )
+            raise ValidationError(prefijo + ", ".join(productos_sin_clave))
 
 
 class FacturaGlobal(SerieFolioMixin, BaseAbstractModel):

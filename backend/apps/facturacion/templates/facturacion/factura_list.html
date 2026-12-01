@@ -33,7 +33,7 @@
       {% for factura in facturas %}
       <tr class="hover:bg-gray-50/50 transition-colors">
         <td class="px-4 sm:px-6 py-3.5 sm:py-4 font-mono text-xs text-gray-600">{{ factura.serie_folio }}</td>
-        <td class="px-4 sm:px-6 py-3.5 sm:py-4 font-medium text-gray-800">{{ factura.venta.cliente.display_name }}</td>
+        <td class="px-4 sm:px-6 py-3.5 sm:py-4 font-medium text-gray-800">{{ factura.cliente.display_name }}</td>
         <td class="px-4 sm:px-6 py-3.5 sm:py-4 text-gray-500 hidden sm:table-cell">{{ factura.venta.folio }}</td>
         <td class="px-4 sm:px-6 py-3.5 sm:py-4 text-gray-700 font-medium">${{ factura.total|moneda }}</td>
         <td class="px-4 sm:px-6 py-3.5 sm:py-4 text-gray-400 font-mono text-xs hidden md:table-cell">{{ factura.uuid_fiscal|default:"-" }}</td>

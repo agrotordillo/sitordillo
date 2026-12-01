@@ -37,6 +37,36 @@
   </tr>
 </table>
 
+{% if turnos %}
+<h2>Turno{{ turnos|length|pluralize }} de caja</h2>
+<table class="lista">
+  <thead>
+    <tr>
+      <th>Caja</th>
+      <th>Cajero</th>
+      <th>Abierto desde</th>
+      <th>Cierre</th>
+      <th class="num">Ventas</th>
+      <th class="num">{% if forma_pago %}Cobrado{% else %}Total{% endif %}</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for renglon in turnos %}
+    {% with turno=renglon.turno %}
+    <tr>
+      <td>{{ turno.punto_venta.nombre }} ({{ turno.folio }})</td>
+      <td>{{ turno.usuario.get_full_name|default:turno.usuario.get_username }}</td>
+      <td>{{ turno.hora_apertura|date:"d/m/Y H:i" }}</td>
+      <td>{% if turno.hora_cierre %}{{ turno.hora_cierre|date:"d/m/Y H:i" }}{% else %}Sigue abierto{% endif %}</td>
+      <td class="num">{{ renglon.ventas }}</td>
+      <td class="num">${{ renglon.monto|moneda }}</td>
+    </tr>
+    {% endwith %}
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
 <table class="lista">
   <thead>
     <tr>

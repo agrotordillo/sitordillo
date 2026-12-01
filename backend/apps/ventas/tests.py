@@ -313,6 +313,28 @@ class ReporteVentasPorCobroTests(TestCase):
         self.assertEqual(respuesta["Content-Type"], "application/pdf")
         self.assertTrue(respuesta.content.startswith(b"%PDF"))
 
+    def test_pdf_incluye_desde_cuando_esta_abierto_el_turno(self):
+        caja = PuntoVenta.objects.create(almacen=self.sucursal, codigo="C1", numero=1, nombre="Caja 1")
+        turno = Turno.objects.create(punto_venta=caja, usuario=self.admin)
+        Venta.objects.filter(pk__in=[self.solo_efectivo.pk, self.dividida.pk]).update(turno=turno)
+
+        with mock.patch("apps.ventas.pdf.generar_pdf_reporte_ventas", return_value=b"%PDF-") as generar:
+            self.client.get(reverse("ventas:venta-reporte-pdf"), {"forma_pago": self.efectivo.pk})
+
+        turnos = generar.call_args.args[0]["turnos"]
+        self.assertEqual(len(turnos), 1)
+        self.assertEqual(turnos[0]["turno"], turno)
+        self.assertEqual((turnos[0]["ventas"], turnos[0]["monto"]), (2, Decimal("220.00")))
+
+        from apps.ventas.pdf import generar_pdf_reporte_ventas
+        with mock.patch("apps.ventas.pdf.pisa.CreatePDF") as crear:
+            crear.return_value.err = 0
+            generar_pdf_reporte_ventas({**generar.call_args.args[0], "fecha": turno.fecha})
+        html = crear.call_args.args[0]
+        self.assertIn("Abierto desde", html)
+        self.assertIn(timezone.localtime(turno.hora_apertura).strftime("%d/%m/%Y %H:%M"), html)
+        self.assertIn("Sigue abierto", html)
+
     def test_forma_de_cobro_invalida_no_rompe_la_pantalla(self):
         respuesta = self.client.get(reverse("ventas:venta-list"), {"forma_pago": "abc"})
 

@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.contrib import messages
 from django.contrib.auth.decorators import permission_required
 from django.contrib.auth.mixins import PermissionRequiredMixin
@@ -51,7 +53,10 @@ class VentaListView(FiltroFechaMixin, PermissionRequiredMixin, ListView):
         queryset = (
             super()
             .get_queryset()
-            .select_related("cliente", "almacen", "factura", "forma_pago")
+            .select_related(
+                "cliente", "almacen", "factura", "factura_global", "forma_pago", "turno__punto_venta",
+                "turno__usuario",
+            )
             .prefetch_related("detalles", "pagos__forma_pago")
         )
         queryset = self.aplicar_filtro_fecha(queryset)
@@ -73,13 +78,24 @@ class VentaListView(FiltroFechaMixin, PermissionRequiredMixin, ListView):
 
 
 class VentaReportePDFView(VentaListView):
-    """Mismo listado (fecha + forma de cobro) que VentaListView, en PDF."""
+    """Mismo listado (fecha + forma de cobro) que VentaListView, en PDF,
+    con los turnos de caja de esas ventas: desde qué fecha y hora está
+    abierto cada uno (y cuándo se cerró, si ya se cerró)."""
 
     def render_to_response(self, context, **response_kwargs):
         from apps.facturacion.models import Empresa
         from apps.ventas.pdf import generar_pdf_reporte_ventas
 
+        turnos = {}
+        for venta in context["ventas"]:
+            if venta.turno_id is None:
+                continue
+            renglon = turnos.setdefault(venta.turno_id, {"turno": venta.turno, "ventas": 0, "monto": Decimal("0.00")})
+            renglon["ventas"] += 1
+            renglon["monto"] += venta.monto_cobro
+
         pdf = generar_pdf_reporte_ventas({
+            "turnos": sorted(turnos.values(), key=lambda r: r["turno"].hora_apertura),
             "empresa": Empresa.objects.first(),
             "usuario": self.request.user,
             "fecha": context["fecha_filtro"],

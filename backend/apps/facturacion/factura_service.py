@@ -5,16 +5,11 @@ from django.db import transaction
 from django.utils import timezone
 
 from .facturama_client import FacturamaClient, FacturamaError
-from .models import Empresa, Factura, FacturaGlobal
+from .models import RFC_PUBLICO_GENERAL, Empresa, Factura, FacturaGlobal
 
 logger = logging.getLogger(__name__)
 
 TWO_PLACES = Decimal("0.01")
-
-# RFC genérico que exige el SAT como receptor de una factura global (CFDI
-# que concentra las ventas a clientes sin RFC propio, "Público en
-# general"). Nunca es el RFC de un cliente real.
-RFC_PUBLICO_GENERAL = "XAXX010101000"
 
 
 def _desglosar_linea(detalle):
@@ -114,7 +109,7 @@ def _construir_item_cfdi(detalle):
 
 def construir_payload_cfdi(factura):
     venta = factura.venta
-    cliente = venta.cliente
+    cliente = factura.cliente
 
     items = [_construir_item_cfdi(d) for d in venta.detalles.select_related("producto")]
 
@@ -147,15 +142,68 @@ def construir_payload_cfdi(factura):
     }
 
 
+def bloqueo_por_factura_global(venta):
+    """Por qué `venta` ya no puede facturarse aparte por estar en una
+    factura global, o None si sí se puede. Una global todavía sin timbrar
+    (Borrador o Error) o ya cancelada no lo impide: la venta se saca de
+    ella al generar su factura (ver generar_factura). Una global timbrada
+    sí: esa venta ya está declarada al SAT a Público en general, y emitirle
+    otra factura duplicaría el ingreso -lo resuelve Facturación/el
+    contador fuera del sistema-."""
+    factura_global = venta.factura_global
+    if factura_global is None:
+        return None
+    Estatus = FacturaGlobal.Estatus
+    if factura_global.estatus == Estatus.TIMBRADA:
+        return (
+            f"Esta venta ya quedó incluida en la factura global {factura_global.serie_folio} "
+            f"(timbrada el {timezone.localtime(factura_global.fecha_timbrado):%d/%m/%Y}): ya se "
+            "declaró a Público en general y no se le puede generar factura aparte. "
+            "Consúltalo con Facturación o el contador."
+        )
+    if factura_global.estatus == Estatus.TIMBRANDO:
+        return (
+            f"La factura global {factura_global.serie_folio} que incluye esta venta se está timbrando; "
+            "espera a que termine para saber si todavía se puede facturar aparte."
+        )
+    return None
+
+
 @transaction.atomic
-def generar_factura(venta, uso_cfdi, metodo_pago, serie=None, observaciones=""):
+def generar_factura(venta, uso_cfdi, metodo_pago, serie=None, observaciones="", cliente=None):
+    """Factura individual (borrador) de `venta` a nombre de `cliente` -por
+    omisión el cliente de la venta-. Se puede generar en cualquier momento
+    después de la venta (el cliente suele regresar por ella otro día) y
+    también para una remisión, siempre que todos sus productos tengan
+    clave SAT (ver Factura.clean)."""
     from apps.ventas.models import Venta
 
     # Con la venta bloqueada: dos "Generar factura" a la vez no deben chocar
     # con la relación 1 a 1 (error 500); el segundo la encuentra ya hecha.
+    # También la bloquea generar_factura_global, así que no puede entrar a
+    # una global mientras se factura aparte.
     venta = Venta.objects.select_for_update().get(pk=venta.pk)
     if Factura.objects.filter(venta=venta).exists():
         raise ValueError("Esta venta ya tiene una factura generada.")
+
+    if venta.factura_global_id:
+        factura_global = FacturaGlobal.objects.select_for_update().get(pk=venta.factura_global_id)
+        venta.factura_global = factura_global
+        motivo = bloqueo_por_factura_global(venta)
+        if motivo:
+            raise ValueError(motivo)
+        if (
+            factura_global.estatus != FacturaGlobal.Estatus.CANCELADA
+            and not factura_global.ventas.exclude(pk=venta.pk).exists()
+        ):
+            raise ValueError(
+                f"Esta venta es la única de la factura global {factura_global.serie_folio} (sin timbrar); "
+                "no se puede sacar de ella sin dejarla vacía. Consúltalo con Facturación."
+            )
+        # Sale de la global sin timbrar (se timbrará sin ella) o de una
+        # cancelada, que ya no ampara nada.
+        Venta.objects.filter(pk=venta.pk).update(factura_global=None)
+        venta.factura_global = None
 
     empresa = Empresa.objects.first()
     if not empresa:
@@ -168,6 +216,7 @@ def generar_factura(venta, uso_cfdi, metodo_pago, serie=None, observaciones=""):
 
     factura = Factura(
         venta=venta,
+        cliente=cliente or venta.cliente,
         serie=serie,
         numero_folio=numero_folio,
         uso_cfdi=uso_cfdi,
