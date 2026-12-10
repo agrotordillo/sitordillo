@@ -13,14 +13,31 @@
 </nav>
 {% endblock breadcrumbs %}
 {% block table_actions %}
-{% if perms.gastos.add_centrocosto %}
-<a href="{% url 'gastos:centro-costo-create' %}" class="btn-primary w-full sm:w-auto">
-  <svg class="w-4 h-4 me-1.5 -ms-0.5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-    <path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z" />
-  </svg>
-  Nuevo centro de costo
-</a>
-{% endif %}
+<div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+  <form method="get" class="flex items-center gap-2">
+    <input type="text" name="q" value="{{ q }}" placeholder="Buscar por nombre o código..." class="input w-full sm:w-64">
+    <button type="submit" class="btn-icon-outline" aria-label="Buscar" title="Buscar">
+      <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+        <path fill-rule="evenodd" d="M9 3.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM2 9a7 7 0 1 1 12.452 4.391l3.328 3.329a.75.75 0 1 1-1.06 1.06l-3.329-3.328A7 7 0 0 1 2 9Z" clip-rule="evenodd" />
+      </svg>
+    </button>
+    {% if q %}
+    <a href="{% url 'gastos:centro-costo-list' %}" class="btn-icon-outline" aria-label="Limpiar búsqueda" title="Limpiar búsqueda">
+      <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+        <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+      </svg>
+    </a>
+    {% endif %}
+  </form>
+  {% if perms.gastos.add_centrocosto %}
+  <a href="{% url 'gastos:centro-costo-create' %}" class="btn-primary w-full sm:w-auto">
+    <svg class="w-4 h-4 me-1.5 -ms-0.5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+      <path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z" />
+    </svg>
+    Nuevo centro de costo
+  </a>
+  {% endif %}
+</div>
 {% endblock table_actions %}
 {% block main_content %}
 <div class="relative overflow-x-auto">
@@ -56,8 +73,12 @@
       <tr>
         <td colspan="5" class="px-4 sm:px-6 py-12 text-center">
           <div class="flex flex-col items-center gap-2">
+            {% if q %}
+            <p class="text-sm text-gray-400">Ningún centro de costo coincide con «{{ q }}»</p>
+            {% else %}
             <p class="text-sm text-gray-400">No hay centros de costo registrados</p>
-            {% if perms.gastos.add_centrocosto %}
+            {% endif %}
+            {% if perms.gastos.add_centrocosto and not q %}
             <a href="{% url 'gastos:centro-costo-create' %}" class="text-sm text-primary-600 hover:text-primary-700 font-medium">Crear el primero</a>
             {% endif %}
           </div>

@@ -1,13 +1,17 @@
 from django import forms
 from django.db.models import Q
 from django.forms import inlineformset_factory
+from django.urls import reverse
+from django.utils import timezone
 
 from apps.core.archivos import ComprobanteFormMixin
 from apps.core.forms import BaseModelForm
+from apps.core.parametros import fecha as leer_fecha, id_valido
 from apps.core.scoping import almacenes_visibles
-from apps.products.models import Almacen, PuntoVenta, Turno
+from apps.products.models import Almacen, Turno
 from apps.proveedores.models import Proveedor
 from .models import CentroCosto, ConceptoGasto, Gasto, GastoDistribucion, GrupoGasto, Vehiculo
+from .services import etiqueta_turno, turnos_de_caja_del_dia
 
 
 def conceptos_agrupados(queryset):
@@ -72,7 +76,19 @@ class VehiculoForm(BaseModelForm):
             self.fields[campo].required = False
 
 
+class TurnoDeCajaField(forms.ModelChoiceField):
+    def label_from_instance(self, obj):
+        return etiqueta_turno(obj)
+
+
 class GastoForm(ComprobanteFormMixin, BaseModelForm):
+    # No se guarda: la sucursal del gasto sale de su turno. Sirve, junto
+    # con la fecha, para acotar qué turnos se ofrecen (ver
+    # services.turnos_de_caja_del_dia y gasto-form.js).
+    sucursal = forms.ModelChoiceField(
+        queryset=Almacen.objects.none(), required=False, label="Sucursal de salida",
+    )
+
     class Meta:
         model = Gasto
         fields = [
@@ -80,6 +96,7 @@ class GastoForm(ComprobanteFormMixin, BaseModelForm):
             "responsable", "fecha", "importe", "facturado", "referencia_factura", "comprobante",
             "es_compartido", "observaciones",
         ]
+        field_classes = {"turno": TurnoDeCajaField}
         widgets = {
             "fecha": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
             "observaciones": forms.Textarea(attrs={"rows": 3}),
@@ -88,29 +105,46 @@ class GastoForm(ComprobanteFormMixin, BaseModelForm):
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
         # Al editar, cada select conserva el valor que el gasto ya tenía
-        # aunque hoy no sea elegible (turno ya cerrado, concepto, unidad o
-        # centro desactivado): la factura o el reembolso de un gasto llegan
-        # semanas después de que se cerró su turno, y sin esto el gasto ya
-        # no se podría guardar. `Q(pk=None)` no coincide con nada, así que
-        # en un alta solo quedan las opciones vigentes.
+        # aunque hoy no sea elegible (concepto, unidad o centro
+        # desactivado). `Q(pk=None)` no coincide con nada, así que en un
+        # alta solo quedan las opciones vigentes.
         actual = self.instance
+        turno_actual = actual.turno if actual.turno_id else None
         centros_costo = CentroCosto.objects.filter(Q(is_active=True) | Q(pk=actual.centro_costo_id))
-        # Solo turnos de caja: el gasto se paga con el dinero de una caja,
-        # un turno de mostrador (punto de venta tipo Pedido) no maneja
-        # dinero.
-        turnos = Turno.objects.filter(
-            Q(estatus=Turno.Estatus.ABIERTO, punto_venta__tipo=PuntoVenta.Tipo.COBRO) | Q(pk=actual.turno_id)
-        ).select_related("punto_venta__almacen")
+        sucursales = Almacen.objects.filter(tipo=Almacen.Tipo.SUCURSAL).filter(
+            Q(is_active=True) | Q(pk=turno_actual.punto_venta.almacen_id if turno_actual else None)
+        )
         # El origen del gasto (quién lo paga) sí queda acotado a la
         # sucursal del usuario restringido; a diferencia del destino de
         # una distribución (GastoDistribucionForm), que necesita poder
         # abarcar sucursales que no son la suya.
-        if user is not None:
-            visibles = almacenes_visibles(user)
-            if visibles is not None:
-                centros_costo = centros_costo.filter(almacen__in=visibles)
-                turnos = turnos.filter(punto_venta__almacen__in=visibles)
+        visibles = almacenes_visibles(user) if user is not None else None
+        if visibles is not None:
+            centros_costo = centros_costo.filter(almacen__in=visibles)
+            sucursales = sucursales.filter(pk__in=visibles)
         self.fields["centro_costo"].queryset = centros_costo
+        self.fields["sucursal"].queryset = sucursales
+
+        if not self.is_bound:
+            if not actual.pk:
+                self.initial.setdefault("fecha", timezone.localdate())
+            if turno_actual:
+                self.initial.setdefault("sucursal", turno_actual.punto_venta.almacen_id)
+            elif len(sucursales[:2]) == 1:
+                self.initial.setdefault("sucursal", sucursales[0].pk)
+
+        # Turno de caja: los de la sucursal de salida y la fecha del gasto,
+        # abiertos o ya cerrados -el gasto no siempre se registra el día en
+        # que salió el dinero-. Al editar se conserva el turno que ya tenía.
+        sucursal = sucursales.filter(pk=id_valido(self._valor("sucursal"))).first()
+        turnos = turnos_de_caja_del_dia(sucursal, leer_fecha(str(self._valor("fecha") or "")[:10]))
+        self.fields["turno"].queryset = Turno.objects.filter(
+            Q(pk__in=turnos.values("pk")) | Q(pk=actual.turno_id)
+        ).select_related("punto_venta__almacen", "usuario").order_by("hora_apertura")
+        self.fields["turno"].error_messages["invalid_choice"] = (
+            "Elige un turno de caja de la sucursal de salida que haya operado en la fecha del gasto."
+        )
+        self.fields["turno"].widget.attrs["data-turnos-url"] = reverse("gastos:turnos-del-dia")
         conceptos = ConceptoGasto.objects.filter(Q(is_active=True) | Q(pk=actual.concepto_gasto_id))
         self.fields["concepto_gasto"].queryset = conceptos
         self.fields["concepto_gasto"].choices = conceptos_agrupados(conceptos)
@@ -118,16 +152,30 @@ class GastoForm(ComprobanteFormMixin, BaseModelForm):
         self.fields["vehiculo"].required = False
         self.fields["proveedor"].queryset = Proveedor.objects.filter(is_active=True)
         self.fields["proveedor"].required = False
-        # Turno es obligatorio solo cuando el centro de costo es de tipo
-        # Sucursal (ver Gasto.clean()); a nivel de formulario se deja
-        # opcional para no bloquear los demás tipos de centro de costo.
-        self.fields["turno"].queryset = turnos
+        # El turno de caja es obligatorio en todo gasto (ver Gasto.clean()),
+        # pero se deja opcional aquí para que el error sea el del modelo,
+        # que explica qué turno se espera, y no el genérico de Django.
         self.fields["turno"].required = False
         self.fields["referencia"].required = False
         self.fields["responsable"].required = False
         self.fields["referencia_factura"].required = False
         self.fields["comprobante"].required = False
         self.fields["observaciones"].required = False
+
+    def _valor(self, campo):
+        """Lo capturado en `campo` (al recibir el formulario) o su valor
+        inicial (al mostrarlo)."""
+        if self.is_bound:
+            return self.data.get(self.add_prefix(campo))
+        valor = self.initial.get(campo)
+        return valor.isoformat() if hasattr(valor, "isoformat") else valor
+
+    def clean(self):
+        cleaned = super().clean()
+        sucursal, turno = cleaned.get("sucursal"), cleaned.get("turno")
+        if sucursal and turno and turno.punto_venta.almacen_id != sucursal.pk:
+            self.add_error("turno", "El turno elegido no es de la sucursal de salida.")
+        return cleaned
 
 
 class GastoDistribucionForm(BaseModelForm):

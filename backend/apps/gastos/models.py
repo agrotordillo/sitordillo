@@ -264,7 +264,8 @@ class Vehiculo(BaseAbstractModel):
 
 
 class Gasto(BaseAbstractModel):
-    """Un gasto registrado contra un centro de costo. Cuando `es_compartido`
+    """Un gasto registrado contra un centro de costo y pagado siempre con el
+    dinero de la caja de una sucursal (su `turno`). Cuando `es_compartido`
     es verdadero, el importe no se contabiliza directamente al centro de
     costo de origen: se reparte entre los centros beneficiados (sucursales,
     unidades de negocio, proyectos...) mediante `GastoDistribucion`, con
@@ -283,9 +284,10 @@ class Gasto(BaseAbstractModel):
         CentroCosto,
         on_delete=models.PROTECT,
         related_name="gastos",
-        verbose_name="Centro de costo de origen",
-        help_text="Quién generó/pagó el gasto. Si es compartido, aquí se registra el centro de origen (p. ej. "
-        "Administración) y el detalle real por centro de costo va en la distribución.",
+        verbose_name="Centro de costo",
+        help_text="A quién se le carga el gasto (una sucursal, Administración, Personal...). El dinero siempre "
+        "sale de la caja de una sucursal, y eso lo indica el turno. Si es compartido, aquí va el centro que lo "
+        "pagó (p. ej. Administración) y el detalle real por centro de costo va en la distribución.",
     )
     concepto_gasto = models.ForeignKey(
         ConceptoGasto,
@@ -316,9 +318,9 @@ class Gasto(BaseAbstractModel):
         null=True,
         blank=True,
         related_name="gastos",
-        verbose_name="Turno",
-        help_text="Obligatorio cuando el centro de costo es de tipo Sucursal: el turno abierto de esa sucursal en "
-        "el que se aplicó el gasto (salvo en los gastos importados del sistema anterior).",
+        verbose_name="Turno de caja",
+        help_text="Obligatorio en todo gasto: el turno de la caja de la sucursal de la que salió el dinero, sea "
+        "cual sea el centro de costo al que se carga (salvo en los gastos importados del sistema anterior).",
     )
     descripcion = models.CharField(
         max_length=255,
@@ -462,14 +464,28 @@ class Gasto(BaseAbstractModel):
             raise ValidationError({"referencia_factura": "Indica el folio o UUID fiscal de la factura."})
         if not self.facturado and self.referencia_factura:
             raise ValidationError({"referencia_factura": "Solo aplica cuando el gasto está facturado."})
-        if self.centro_costo_id and self.centro_costo.tipo == CentroCosto.Tipo.SUCURSAL:
-            if not self.turno_id:
-                if not self.importado:
-                    raise ValidationError({"turno": "Indica el turno de la sucursal en el que se aplicó el gasto."})
-            elif self.turno.punto_venta.almacen_id != self.centro_costo.almacen_id:
+        # Decisión del usuario (2026-12-09): todo gasto sale del dinero de la
+        # caja de una sucursal, así que el turno de caja es obligatorio sea
+        # cual sea el centro de costo al que se carga (Administración,
+        # Personal, un proyecto...). El centro de costo dice a quién se le
+        # carga; el turno, de qué sucursal salió el dinero. Los importados
+        # del sistema anterior se pagaron con turnos que aquí no existen.
+        if not self.turno_id:
+            if not self.importado:
+                raise ValidationError(
+                    {"turno": "Indica el turno de caja de la sucursal de la que salió el dinero del gasto."}
+                )
+        else:
+            punto_venta = self.turno.punto_venta
+            if punto_venta.tipo != punto_venta.Tipo.COBRO:
+                raise ValidationError(
+                    {"turno": "El gasto se paga con el dinero de una caja: elige un turno de caja, no de mostrador."}
+                )
+            if (
+                self.centro_costo_id and self.centro_costo.tipo == CentroCosto.Tipo.SUCURSAL
+                and punto_venta.almacen_id != self.centro_costo.almacen_id
+            ):
                 raise ValidationError({"turno": "El turno elegido no corresponde a la sucursal de este gasto."})
-        elif self.turno_id:
-            raise ValidationError({"turno": "Solo aplica cuando el centro de costo es de tipo Sucursal."})
         # Si es compartido, el centro de origen solo es quien pagó: el cargo
         # real va en la distribución, que se valida aparte
         # (services.validar_centros_del_concepto).

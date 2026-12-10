@@ -1,10 +1,38 @@
 from decimal import Decimal
 
-from django.db.models import DecimalField, ExpressionWrapper, F, Sum
+from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
 
 from apps.core.scoping import almacenes_visibles
 from apps.gastos.models import CentroCosto, Gasto, GastoDistribucion, GrupoGasto, mensaje_solo_personal
+from apps.products.models import PuntoVenta, Turno
 from apps.ventas.models import VentaDetalle
+
+
+def turnos_de_caja_del_dia(almacen, fecha):
+    """Turnos de caja de `almacen` que operaron en `fecha`, abiertos o ya
+    cerrados: los gastos no siempre se registran el mismo día en que salió
+    el dinero, así que se elige la sucursal y la fecha y se ofrece el turno
+    de entonces. Un turno operó ese día si se abrió ese día o antes y no se
+    había cerrado antes de ese día. Solo turnos de caja (Cobro): uno de
+    mostrador no maneja dinero."""
+    if almacen is None or fecha is None:
+        return Turno.objects.none()
+    return (
+        Turno.objects.filter(
+            punto_venta__almacen=almacen, punto_venta__tipo=PuntoVenta.Tipo.COBRO, fecha__lte=fecha,
+        )
+        .filter(Q(hora_cierre__isnull=True) | Q(hora_cierre__date__gte=fecha))
+        .select_related("punto_venta", "usuario")
+        .order_by("hora_apertura")
+    )
+
+
+def etiqueta_turno(turno):
+    """Cómo se muestra un turno al elegirlo en un gasto: folio, caja, día,
+    cajero y si sigue abierto."""
+    cajero = turno.usuario.get_full_name() or turno.usuario.get_username()
+    estado = "abierto" if turno.esta_abierto else "cerrado"
+    return f"{turno.folio} · {turno.punto_venta.nombre} · {turno.fecha:%d/%m/%Y} · {cajero} ({estado})"
 
 
 def gastos_visibles(user):

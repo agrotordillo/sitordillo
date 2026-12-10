@@ -9,8 +9,11 @@ document.addEventListener("alpine:init", () => {
     totalAsignado: 0,
     restante: 0,
     guia: null,
+    sinTurnos: false,
 
     init() {
+      this._initTurnos();
+
       const guiaScript = document.querySelector(config.guiaSelector);
       const guias = guiaScript ? JSON.parse(guiaScript.textContent) : {};
       const conceptoInput = document.querySelector(config.conceptoSelector);
@@ -36,6 +39,47 @@ document.addEventListener("alpine:init", () => {
 
       this._rows.querySelectorAll(".formset-row").forEach((row) => this._bindRow(row));
       this._recalculate();
+    },
+
+    // Turno de caja: al cambiar la sucursal de salida o la fecha se piden
+    // al servidor los turnos de caja de esa sucursal en ese día (abiertos
+    // o cerrados). Se conserva el turno elegido si sigue en la lista.
+    _initTurnos() {
+      const sucursal = document.querySelector(config.sucursalSelector);
+      const fecha = document.querySelector(config.fechaSelector);
+      const turno = document.querySelector(config.turnoSelector);
+      if (!sucursal || !fecha || !turno?.dataset.turnosUrl) return;
+
+      const hayFiltro = () => Boolean(sucursal.value && fecha.value);
+      const opcionesReales = () => [...turno.options].filter((o) => o.value).length;
+      this.sinTurnos = hayFiltro() && opcionesReales() === 0;
+
+      let consulta = 0;
+      const cargar = async () => {
+        const esta = ++consulta;
+        const elegido = turno.value;
+        let turnos = [];
+        if (hayFiltro()) {
+          const params = new URLSearchParams({ sucursal: sucursal.value, fecha: fecha.value });
+          try {
+            const res = await fetch(`${turno.dataset.turnosUrl}?${params}`, { headers: { Accept: "application/json" } });
+            if (!res.ok) return;
+            turnos = (await res.json()).turnos || [];
+          } catch {
+            return;
+          }
+        }
+        // Una respuesta vieja (se cambió otra vez el filtro) se ignora.
+        if (esta !== consulta) return;
+
+        const vacia = new Option("---------", "");
+        turno.replaceChildren(vacia, ...turnos.map((t) => new Option(t.texto, String(t.id))));
+        turno.value = turnos.some((t) => String(t.id) === elegido) ? elegido : "";
+        this.sinTurnos = hayFiltro() && turnos.length === 0;
+      };
+
+      sucursal.addEventListener("change", cargar);
+      fecha.addEventListener("change", cargar);
     },
 
     addRow() {

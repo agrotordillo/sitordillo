@@ -1,6 +1,6 @@
 import shutil
 import tempfile
-from datetime import date
+from datetime import date, datetime, time
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
@@ -15,11 +15,13 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import AsignacionSucursal
 from apps.products.models import Almacen, PuntoVenta, Turno
 
 from apps.gastos import importacion
+from apps.gastos.forms import GastoForm
 from apps.gastos.models import BitacoraAccesoGastos, CentroCosto, ConceptoGasto, Gasto
 from apps.gastos.services import gasto_directo_por_centro
 
@@ -49,11 +51,11 @@ class GastoTests(TestCase):
 
     def setUp(self):
         self.client.force_login(self.capturista)
-        self.turno = Turno.objects.create(punto_venta=self.caja, usuario=self.capturista)
+        self.turno = Turno.objects.create(punto_venta=self.caja, usuario=self.capturista, fecha=date(2026, 9, 15))
 
     def _gasto(self, concepto, importe, centro=None, **campos):
         centro = centro or self.sucursal
-        turno = self.turno if centro.tipo == CentroCosto.Tipo.SUCURSAL else None
+        turno = campos.pop("turno", self.turno)
         gasto = Gasto(
             centro_costo=centro, concepto_gasto=concepto, turno=turno, descripcion="Vale de prueba",
             fecha=date(2026, 9, 15), importe=Decimal(importe), **campos,
@@ -66,6 +68,7 @@ class GastoTests(TestCase):
         datos = {
             "centro_costo": gasto.centro_costo_id,
             "concepto_gasto": gasto.concepto_gasto_id,
+            "sucursal": gasto.turno.punto_venta.almacen_id if gasto.turno_id else "",
             "turno": gasto.turno_id or "",
             "descripcion": gasto.descripcion,
             "condicion": gasto.condicion,
@@ -92,12 +95,107 @@ class GastoTests(TestCase):
         gasto.refresh_from_db()
         self.assertEqual(gasto.condicion, Gasto.Condicion.PAGADO)
 
-    def test_turno_cerrado_no_se_ofrece_en_un_alta(self):
-        self.turno.cerrar()
+    def _turno_cerrado(self, caja, abierto_el, cerrado_el):
+        turno = Turno.objects.create(punto_venta=caja, usuario=self.capturista, fecha=abierto_el)
+        turno.cerrar()
+        Turno.objects.filter(pk=turno.pk).update(
+            hora_cierre=timezone.make_aware(datetime.combine(cerrado_el, time(20, 0)))
+        )
+        return turno
 
-        respuesta = self.client.get(reverse("gastos:gasto-create"))
+    def test_turnos_se_ofrecen_por_sucursal_y_fecha_aunque_esten_cerrados(self):
+        # self.turno (abierto desde el 15/09) es de la caja 1; la caja 2
+        # tuvo un turno del 10 al 11 de septiembre y otro el 20.
+        caja2 = PuntoVenta.objects.create(almacen=self.almacen, codigo="C2", numero=2, nombre="Caja 2")
+        del_10_al_11 = self._turno_cerrado(caja2, date(2026, 9, 10), date(2026, 9, 11))
+        del_20 = self._turno_cerrado(caja2, date(2026, 9, 20), date(2026, 9, 20))
+        otra = Almacen.objects.create(nombre="Sucursal Sur", tipo=Almacen.Tipo.SUCURSAL, numero=2)
+        caja_sur = PuntoVenta.objects.create(almacen=otra, codigo="S1", numero=1, nombre="Caja Sur")
+        de_otra_sucursal = self._turno_cerrado(caja_sur, date(2026, 9, 11), date(2026, 9, 11))
 
-        self.assertNotIn(self.turno, respuesta.context["form"].fields["turno"].queryset)
+        def ofrecidos(fecha, sucursal=self.almacen):
+            form = GastoForm(data={"sucursal": sucursal.pk, "fecha": fecha}, user=self.capturista)
+            return set(form.fields["turno"].queryset)
+
+        self.assertEqual(ofrecidos("2026-09-11"), {del_10_al_11})
+        self.assertEqual(ofrecidos("2026-09-11", otra), {de_otra_sucursal})
+        self.assertEqual(ofrecidos("2026-09-14"), set())
+        self.assertEqual(ofrecidos("2026-09-20"), {self.turno, del_20})
+
+        respuesta = self.client.get(
+            reverse("gastos:turnos-del-dia"), {"sucursal": self.almacen.pk, "fecha": "2026-09-11"},
+        )
+        self.assertEqual([t["id"] for t in respuesta.json()["turnos"]], [del_10_al_11.pk])
+        self.assertIn("(cerrado)", respuesta.json()["turnos"][0]["texto"])
+
+    def test_alta_con_turno_cerrado_de_otro_dia(self):
+        caja2 = PuntoVenta.objects.create(almacen=self.almacen, codigo="C2", numero=2, nombre="Caja 2")
+        cerrado = self._turno_cerrado(caja2, date(2026, 9, 1), date(2026, 9, 1))
+        datos = {
+            "centro_costo": self.administracion.pk, "concepto_gasto": self.agua.pk, "sucursal": self.almacen.pk,
+            "turno": cerrado.pk, "descripcion": "Agua registrada tarde", "condicion": Gasto.Condicion.PAGADO,
+            "fecha": "2026-09-01", "importe": "80.00",
+            "distribuciones-TOTAL_FORMS": "0", "distribuciones-INITIAL_FORMS": "0",
+            "distribuciones-MIN_NUM_FORMS": "0", "distribuciones-MAX_NUM_FORMS": "1000",
+        }
+
+        self.assertRedirects(self.client.post(reverse("gastos:gasto-create"), datos), reverse("gastos:gasto-list"))
+        self.assertEqual(Gasto.objects.get(descripcion="Agua registrada tarde").turno, cerrado)
+
+        # El mismo turno no sirve para un gasto de otro día.
+        datos.update(descripcion="Fuera de su día", fecha="2026-09-05")
+        respuesta = self.client.post(reverse("gastos:gasto-create"), datos)
+        self.assertIn("turno", respuesta.context["form"].errors)
+        self.assertFalse(Gasto.objects.filter(descripcion="Fuera de su día").exists())
+
+    def test_turnos_del_dia_respeta_la_sucursal_del_usuario_y_el_permiso(self):
+        otra = Almacen.objects.create(nombre="Sucursal Sur", tipo=Almacen.Tipo.SUCURSAL, numero=2)
+        caja_sur = PuntoVenta.objects.create(almacen=otra, codigo="S1", numero=1, nombre="Caja Sur")
+        self._turno_cerrado(caja_sur, date(2026, 9, 11), date(2026, 9, 11))
+        AsignacionSucursal.objects.create(usuario=self.capturista, almacen=self.almacen)
+        url = reverse("gastos:turnos-del-dia")
+
+        self.assertEqual(self.client.get(url, {"sucursal": otra.pk, "fecha": "2026-09-11"}).json()["turnos"], [])
+        self.assertEqual(self.client.get(url, {"sucursal": "x", "fecha": "nada"}).json()["turnos"], [])
+
+        self.client.force_login(User.objects.create_user(username="sin_gastos", password="S3guridad!2026"))
+        self.assertEqual(self.client.get(url, {"sucursal": otra.pk, "fecha": "2026-09-11"}).status_code, 403)
+
+    def test_todo_gasto_sale_del_turno_de_caja_de_una_sucursal(self):
+        for centro in (self.sucursal, self.administracion, self.personal):
+            with self.subTest(centro.nombre), self.assertRaises(ValidationError) as error:
+                self._gasto(self.agua if centro != self.personal else self.gasto_medico, "60.00", centro, turno=None)
+            self.assertIn("turno", error.exception.message_dict)
+
+        # Pagado con la caja de la sucursal, pero cargado a Administración:
+        # no cuenta en el punto de equilibrio de la sucursal.
+        gasto = self._gasto(self.agua, "60.00", centro=self.administracion)
+        self.assertEqual(gasto.turno, self.turno)
+        self.assertEqual(gasto_directo_por_centro(self.sucursal, date(2026, 9, 1), date(2026, 9, 30)), 0)
+
+    def test_gasto_desde_el_formulario_exige_turno(self):
+        gasto = self._gasto(self.agua, "60.00", centro=self.administracion)
+        datos = self._datos_formulario(gasto, turno="", descripcion="Sin turno")
+
+        respuesta = self.client.post(reverse("gastos:gasto-create"), datos)
+
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertIn("turno", respuesta.context["form"].errors)
+        self.assertFalse(Gasto.objects.filter(descripcion="Sin turno").exists())
+
+    def test_turno_de_mostrador_no_paga_gastos(self):
+        mostrador = PuntoVenta.objects.create(
+            almacen=self.almacen, codigo="M1", numero=2, nombre="Mostrador", tipo=PuntoVenta.Tipo.PEDIDO,
+        )
+        turno = Turno.objects.create(punto_venta=mostrador, usuario=self.capturista)
+
+        with self.assertRaises(ValidationError) as error:
+            self._gasto(self.agua, "60.00", turno=turno)
+        self.assertIn("turno", error.exception.message_dict)
+
+    def test_gasto_importado_no_exige_turno(self):
+        gasto = self._gasto(self.agua, "60.00", centro=self.administracion, turno=None, importado=True)
+        self.assertIsNone(gasto.turno)
 
     def test_gasto_personal_no_se_carga_a_una_sucursal(self):
         with self.assertRaises(ValidationError) as error:
@@ -110,6 +208,8 @@ class GastoTests(TestCase):
         datos = {
             "centro_costo": self.administracion.pk,
             "concepto_gasto": self.gasto_medico.pk,
+            "sucursal": self.almacen.pk,
+            "turno": self.turno.pk,
             "descripcion": "Consulta médica",
             "condicion": Gasto.Condicion.PENDIENTE,
             "fecha": "2026-09-15",
@@ -149,6 +249,19 @@ class GastoTests(TestCase):
         self.assertEqual(
             self.client.get(reverse("gastos:concepto-update", args=[self.agua.pk])).status_code, 403,
         )
+
+    def test_lista_de_centros_de_costo_busca_por_nombre_o_codigo(self):
+        url = reverse("gastos:centro-costo-list")
+
+        por_nombre = self.client.get(url, {"q": "sucursal cen"})
+        self.assertEqual(list(por_nombre.context["centros_costo"]), [self.sucursal])
+        self.assertContains(por_nombre, 'name="q" value="sucursal cen"')
+
+        por_codigo = self.client.get(url, {"q": "adm"})
+        self.assertIn(self.administracion, por_codigo.context["centros_costo"])
+        self.assertNotIn(self.sucursal, por_codigo.context["centros_costo"])
+
+        self.assertContains(self.client.get(url, {"q": "no existe"}), "Ningún centro de costo coincide")
 
 
 class AccesoEstrictoTests(TestCase):
@@ -273,7 +386,7 @@ class AlcancePorSucursalTests(TestCase):
     def _gasto(self, centro, descripcion):
         return Gasto.objects.create(
             centro_costo=centro, concepto_gasto=self.agua, descripcion=descripcion, fecha=date(2026, 9, 15),
-            importe=Decimal("100.00"), turno=self.turno if centro == self.sucursal else None,
+            importe=Decimal("100.00"), turno=self.turno,
             comprobante=SimpleUploadedFile("vale.pdf", b"%PDF-1.4\n"),
         )
 

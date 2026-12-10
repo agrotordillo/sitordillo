@@ -1,15 +1,25 @@
 from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.db import transaction
-from django.http import HttpResponseRedirect
+from django.http import HttpResponseRedirect, JsonResponse
 from django.urls import reverse_lazy
+from django.views import View
 from django.views.generic import ListView
 from django.views.generic.edit import CreateView, UpdateView
 
 from apps.core.envio_unico import EnvioDuplicado, EnvioUnicoMixin, reservar_envio, respuesta_envio_duplicado
+from apps.core.parametros import fecha as leer_fecha, id_valido
+from apps.core.scoping import almacenes_visibles
 from apps.gastos.forms import GastoDistribucionFormSet, GastoForm
 from apps.gastos.models import Gasto
-from apps.gastos.services import gastos_visibles, validar_centros_del_concepto, validar_distribucion
+from apps.gastos.services import (
+    etiqueta_turno,
+    gastos_visibles,
+    turnos_de_caja_del_dia,
+    validar_centros_del_concepto,
+    validar_distribucion,
+)
+from apps.products.models import Almacen
 
 
 class GastoListView(PermissionRequiredMixin, ListView):
@@ -110,6 +120,26 @@ class GastoCreateView(_GastoDistribucionFormValidMixin, PermissionRequiredMixin,
         kwargs = super().get_form_kwargs()
         kwargs["user"] = self.request.user
         return kwargs
+
+
+class GastoTurnosDelDiaView(PermissionRequiredMixin, View):
+    """Opciones del campo "Turno de caja" del gasto: los turnos de caja de
+    la sucursal de salida que operaron en la fecha del gasto, abiertos o
+    cerrados (ver services.turnos_de_caja_del_dia). Las pide gasto-form.js
+    al cambiar la sucursal o la fecha."""
+
+    def has_permission(self):
+        usuario = self.request.user
+        return usuario.has_perm("gastos.add_gasto") or usuario.has_perm("gastos.change_gasto")
+
+    def get(self, request):
+        sucursales = Almacen.objects.filter(tipo=Almacen.Tipo.SUCURSAL)
+        visibles = almacenes_visibles(request.user)
+        if visibles is not None:
+            sucursales = sucursales.filter(pk__in=visibles)
+        sucursal = sucursales.filter(pk=id_valido(request.GET.get("sucursal"))).first()
+        turnos = turnos_de_caja_del_dia(sucursal, leer_fecha(request.GET.get("fecha", "")[:10]))
+        return JsonResponse({"turnos": [{"id": t.pk, "texto": etiqueta_turno(t)} for t in turnos]})
 
 
 class GastoUpdateView(_GastoDistribucionFormValidMixin, PermissionRequiredMixin, UpdateView):

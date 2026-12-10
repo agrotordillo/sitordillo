@@ -3,7 +3,7 @@ from django.urls import path
 from .views.bitacora_views import BitacoraAccesoListView
 from .views.centro_costo_views import CentroCostoCreateView, CentroCostoListView, CentroCostoUpdateView
 from .views.concepto_views import ConceptoGastoCreateView, ConceptoGastoListView, ConceptoGastoUpdateView
-from .views.gasto_views import GastoCreateView, GastoListView, GastoUpdateView
+from .views.gasto_views import GastoCreateView, GastoListView, GastoTurnosDelDiaView, GastoUpdateView
 from .views.reporte_views import ReportePuntoEquilibrioView
 from .views.vehiculo_views import VehiculoCreateView, VehiculoListView, VehiculoUpdateView
 
@@ -13,6 +13,7 @@ urlpatterns = [
     path("", GastoListView.as_view(), name="gasto-list"),
     path("crear/", GastoCreateView.as_view(), name="gasto-create"),
     path("<int:pk>/editar/", GastoUpdateView.as_view(), name="gasto-update"),
+    path("turnos-del-dia/", GastoTurnosDelDiaView.as_view(), name="turnos-del-dia"),
     path("reporte/", ReportePuntoEquilibrioView.as_view(), name="reporte"),
     path("centros-de-costo/", CentroCostoListView.as_view(), name="centro-costo-list"),
     path("centros-de-costo/crear/", CentroCostoCreateView.as_view(), name="centro-costo-create"),

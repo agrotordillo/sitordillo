@@ -1,6 +1,7 @@
 from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.contrib.messages.views import SuccessMessageMixin
+from django.db.models import Q
 from django.urls import reverse_lazy
 from django.views.generic import CreateView, ListView, UpdateView
 
@@ -16,7 +17,16 @@ class CentroCostoListView(PermissionRequiredMixin, ListView):
     extra_context = {"active_module": "expenses"}
 
     def get_queryset(self):
-        return super().get_queryset().select_related("almacen")
+        queryset = super().get_queryset().select_related("almacen")
+        q = self.request.GET.get("q", "").strip()
+        if q:
+            queryset = queryset.filter(Q(nombre__icontains=q) | Q(codigo__icontains=q))
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["q"] = self.request.GET.get("q", "").strip()
+        return context
 
 
 class CentroCostoCreateView(PermissionRequiredMixin, SuccessMessageMixin, CreateView):
