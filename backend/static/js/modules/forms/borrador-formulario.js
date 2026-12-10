@@ -198,7 +198,7 @@ function restaurar(form, borrador) {
   });
 }
 
-function mostrarAviso(form, clave, borrador) {
+function mostrarAviso(form, borrador, alDescartar) {
   const aviso = document.createElement("div");
   aviso.className =
     "mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-primary-100 bg-primary-50 px-4 py-2.5 text-sm text-primary-800";
@@ -209,10 +209,8 @@ function mostrarAviso(form, clave, borrador) {
   descartar.type = "button";
   descartar.className = "font-medium underline hover:text-primary-900";
   descartar.textContent = "Descartar";
-  descartar.addEventListener("click", () => {
-    borrar(clave);
-    window.location.reload();
-  });
+  descartar.dataset.borradorDescartar = "";
+  descartar.addEventListener("click", alDescartar);
   aviso.append(texto, descartar);
   form.prepend(aviso);
 }
@@ -243,31 +241,49 @@ function iniciar(form, recienEnviado) {
   const claveCompleta = `${PREFIJO}${clave}`;
   let pendiente = false;
   let temporizador = null;
+  let descartado = false;
 
   const guardar = () => {
     clearTimeout(temporizador);
-    if (!pendiente) return;
+    if (!pendiente || descartado) return;
     pendiente = false;
     escribir(claveCompleta, capturar(form));
   };
   const programar = (event) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || descartado) return;
     pendiente = true;
     clearTimeout(temporizador);
     temporizador = setTimeout(guardar, 500);
   };
 
+  // "Descartar": se borra el borrador y el formulario vuelve a como lo
+  // entrega el servidor (vacío al registrar, con lo guardado al editar).
+  // Ya no se vuelve a guardar nada al salir de la página -si no, el
+  // pagehide de la recarga escribía de nuevo lo recuperado-, y se
+  // restablecen los campos antes de recargar para que el navegador no
+  // los rellene con lo que tenían.
+  const descartar = () => {
+    descartado = true;
+    pendiente = false;
+    clearTimeout(temporizador);
+    borrar(claveCompleta);
+    form.reset();
+    window.location.reload();
+  };
+
   const borrador = leer(claveCompleta);
   if (borrador && !recienEnviado.has(clave) && distinto(form, borrador)) {
     restaurar(form, borrador);
-    mostrarAviso(form, claveCompleta, borrador);
+    mostrarAviso(form, borrador, descartar);
   }
 
   form.addEventListener("input", programar, true);
   form.addEventListener("change", programar, true);
-  // Clics en botones de "agregar/quitar renglón" también cambian el borrador.
+  // Clics en botones de "agregar/quitar renglón" también cambian el borrador
+  // (el propio "Descartar" del aviso no).
   form.addEventListener("click", (event) => {
-    if (event.target.closest('button[type="button"]')) programar(event);
+    const boton = event.target.closest('button[type="button"]');
+    if (boton && !("borradorDescartar" in boton.dataset)) programar(event);
   }, true);
   window.addEventListener("pagehide", guardar);
   document.addEventListener("visibilitychange", () => {
