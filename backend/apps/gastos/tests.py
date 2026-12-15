@@ -1,3 +1,4 @@
+import json
 import shutil
 import tempfile
 from datetime import date, datetime, time
@@ -19,6 +20,8 @@ from django.utils import timezone
 
 from apps.accounts.models import AsignacionSucursal
 from apps.products.models import Almacen, PuntoVenta, Turno
+from apps.facturacion.models import FacturaGlobal
+from apps.fiscal.models import FormaPago, MetodoPago
 from apps.ventas.models import RetiroEfectivo
 
 from apps.gastos import importacion
@@ -140,6 +143,35 @@ class GastoTests(TestCase):
             reverse("gastos:retiros-por-cotejar"), {"sucursal": self.almacen.pk, "fecha": "2026-09-11"},
         ).json()["retiros"]
         self.assertEqual([(r["id"], r["monto"], r["descripcion"]) for r in respuesta], [(del_11.pk, "150.00", "Emplaye y bolsas")])
+
+    def test_retiro_muestra_turno_y_factura_global_del_turno(self):
+        retiro = self._retiro("150.00", descripcion="Emplaye y bolsas")
+        url = reverse("gastos:retiros-por-cotejar")
+        filtro = {"sucursal": self.almacen.pk, "fecha": "2026-09-15"}
+
+        sin_factura = self.client.get(url, filtro).json()["retiros"][0]
+        self.assertEqual((sin_factura["turno"], sin_factura["fecha_turno"]), (self.turno.folio, "15/09/26"))
+        self.assertEqual(sin_factura["factura"], "")
+        self.assertIn(f"Turno {self.turno.folio} del 15/09/26 · sin factura global", sin_factura["texto"])
+
+        pue = MetodoPago.objects.get_or_create(clave="PUE", defaults={"descripcion": "Pago en una exhibición"})[0]
+        efectivo = FormaPago.objects.get_or_create(clave="01", defaults={"descripcion": "Efectivo"})[0]
+        FacturaGlobal.objects.create(
+            turno=self.turno, serie="AG", numero_folio=8, metodo_pago=pue, forma_pago=efectivo, lugar_expedicion="86000",
+            periodo_mes="09", periodo_anio=2026, estatus=FacturaGlobal.Estatus.TIMBRADA,
+            serie_facturama="0201F", folio_facturama="5277", uuid_fiscal="6F1A2B3C-0000-4000-8000-1234567890AB",
+        )
+
+        con_factura = self.client.get(url, filtro).json()["retiros"][0]
+        self.assertEqual(con_factura["factura"], "0201F-5277")
+        self.assertEqual(con_factura["uuid"], "6F1A2B3C-0000-4000-8000-1234567890AB")
+        self.assertIn("Fact. global 0201F-5277 ·", con_factura["texto"])
+
+        # Al editar, el recuadro del retiro ya elegido trae los mismos datos.
+        gasto = self._gasto(self.agua, "150.00", retiro=retiro)
+        form = self.client.get(reverse("gastos:gasto-update", args=[gasto.pk])).context["form"]
+        datos = json.loads(form.fields["retiro"].widget.attrs["data-retiros"])
+        self.assertEqual(datos[str(retiro.pk)]["factura"], "0201F-5277")
 
     def test_alta_cotejando_un_retiro_de_otro_dia(self):
         caja2 = PuntoVenta.objects.create(almacen=self.almacen, codigo="C2", numero=2, nombre="Caja 2")

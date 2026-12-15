@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import DecimalField, ExpressionWrapper, F, Sum
 from django.utils import timezone
 
@@ -20,19 +21,55 @@ def retiros_por_cotejar(almacen, fecha):
             turno__punto_venta__almacen=almacen, tipo=RetiroEfectivo.Tipo.GASTO, fecha__date=fecha,
             gasto__isnull=True,
         )
-        .select_related("turno__punto_venta", "turno__usuario")
+        .select_related("turno__punto_venta", "turno__usuario", "turno__factura_global")
         .order_by("fecha")
     )
 
 
+def _factura_global_de(turno):
+    try:
+        return turno.factura_global
+    except ObjectDoesNotExist:
+        return None
+
+
+def datos_retiro(retiro):
+    """Lo que se muestra de un retiro al cotejarlo en un gasto, igual que el
+    Excel de pólizas: monto, lo que anotó la cajera, el turno con su fecha
+    corta y la factura global (Público en general) de ese turno -"la
+    factura donde sale el gasto"-, con su folio fiscal (UUID)."""
+    turno = retiro.turno
+    factura = _factura_global_de(turno)
+    estatus_factura = ""
+    if factura is not None and factura.estatus != factura.Estatus.TIMBRADA:
+        estatus_factura = factura.get_estatus_display().lower()
+    return {
+        "id": retiro.pk,
+        "monto": str(retiro.monto),
+        "descripcion": retiro.descripcion,
+        "hora": f"{timezone.localtime(retiro.fecha):%H:%M}",
+        "turno": turno.folio,
+        "fecha_turno": f"{turno.fecha:%d/%m/%y}",
+        "caja": turno.punto_venta.nombre,
+        "cajero": turno.usuario.get_full_name() or turno.usuario.get_username(),
+        "factura": factura.serie_folio if factura is not None else "",
+        "estatus_factura": estatus_factura,
+        "uuid": factura.uuid_fiscal if factura is not None else "",
+    }
+
+
 def etiqueta_retiro(retiro):
-    """Cómo se muestra un retiro al elegirlo en un gasto: folio, hora,
-    monto, lo que anotó la cajera, caja y quién lo retiró."""
-    cajero = retiro.turno.usuario.get_full_name() or retiro.turno.usuario.get_username()
-    hora = timezone.localtime(retiro.fecha)
+    """Cómo se muestra un retiro al elegirlo en un gasto: folio, monto, lo
+    que anotó la cajera, turno con su fecha corta, factura global del turno
+    y quién lo retiró."""
+    d = datos_retiro(retiro)
+    if d["factura"]:
+        factura = f"Fact. global {d['factura']}" + (f" ({d['estatus_factura']})" if d["estatus_factura"] else "")
+    else:
+        factura = "sin factura global"
     return (
-        f"{retiro.folio} · {hora:%d/%m/%Y %H:%M} · ${retiro.monto:,.2f} · {retiro.descripcion[:60]} · "
-        f"{retiro.turno.punto_venta.nombre} · {cajero}"
+        f"{retiro.folio} · ${retiro.monto:,.2f} · {retiro.descripcion[:50]} · "
+        f"Turno {d['turno']} del {d['fecha_turno']} · {factura} · {d['cajero']} {d['hora']}"
     )
 
 

@@ -10,6 +10,7 @@ document.addEventListener("alpine:init", () => {
     restante: 0,
     guia: null,
     sinRetiros: false,
+    retiroInfo: null,
 
     init() {
       this._initRetiros();
@@ -54,10 +55,10 @@ document.addEventListener("alpine:init", () => {
       const descripcion = document.querySelector(config.descripcionSelector);
       if (!sucursal || !fecha || !retiro?.dataset.retirosUrl) return;
 
-      const datos = {};
-      Object.entries(JSON.parse(retiro.dataset.montos || "{}")).forEach(([id, monto]) => {
-        datos[id] = { monto };
-      });
+      // Datos de cada retiro (monto, turno, factura global...) por id.
+      const datos = JSON.parse(retiro.dataset.retiros || "{}");
+      const mostrarInfo = () => { this.retiroInfo = datos[retiro.value] || null; };
+      mostrarInfo();
       const hayFiltro = () => Boolean(sucursal.value && fecha.value);
       const opcionesReales = () => [...retiro.options].filter((o) => o.value).length;
       this.sinRetiros = hayFiltro() && opcionesReales() === 0;
@@ -92,11 +93,13 @@ document.addEventListener("alpine:init", () => {
         retiro.replaceChildren(new Option("---------", ""), ...opciones);
         retiro.value = opciones.some((o) => o.value === elegido) ? elegido : "";
         this.sinRetiros = hayFiltro() && opciones.length === 0;
+        mostrarInfo();
       };
 
       sucursal.addEventListener("change", cargar);
       fecha.addEventListener("change", cargar);
       retiro.addEventListener("change", () => {
+        mostrarInfo();
         const elegido = datos[retiro.value];
         if (!elegido) return;
         if (importe && importe.value !== elegido.monto) {

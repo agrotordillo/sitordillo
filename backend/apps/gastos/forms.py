@@ -14,7 +14,7 @@ from apps.products.models import Almacen
 from apps.proveedores.models import Proveedor
 from apps.ventas.models import RetiroEfectivo
 from .models import CentroCosto, ConceptoGasto, Gasto, GastoDistribucion, GrupoGasto, Vehiculo
-from .services import etiqueta_retiro, retiros_por_cotejar
+from .services import datos_retiro, etiqueta_retiro, retiros_por_cotejar
 
 
 def conceptos_agrupados(queryset):
@@ -145,13 +145,13 @@ class GastoForm(ComprobanteFormMixin, BaseModelForm):
         retiros = retiros_por_cotejar(sucursal, leer_fecha(str(self._valor("fecha") or "")[:10]))
         self.fields["retiro"].queryset = RetiroEfectivo.objects.filter(
             Q(pk__in=retiros.values("pk")) | Q(pk=actual.retiro_id)
-        ).select_related("turno__punto_venta", "turno__usuario").order_by("fecha")
+        ).select_related("turno__punto_venta", "turno__usuario", "turno__factura_global").order_by("fecha")
         self.fields["retiro"].error_messages["invalid_choice"] = (
             "Elige un retiro de la sucursal de salida, de la fecha del gasto y que no esté ligado a otro gasto."
         )
         self.fields["retiro"].widget.attrs.update({
             "data-retiros-url": reverse("gastos:retiros-por-cotejar"),
-            "data-montos": json.dumps({str(r.pk): str(r.monto) for r in self.fields["retiro"].queryset}),
+            "data-retiros": json.dumps({str(r.pk): datos_retiro(r) for r in self.fields["retiro"].queryset}),
         })
         conceptos = ConceptoGasto.objects.filter(Q(is_active=True) | Q(pk=actual.concepto_gasto_id))
         self.fields["concepto_gasto"].queryset = conceptos

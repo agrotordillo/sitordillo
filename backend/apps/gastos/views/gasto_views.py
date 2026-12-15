@@ -13,6 +13,7 @@ from apps.core.scoping import almacenes_visibles
 from apps.gastos.forms import GastoDistribucionFormSet, GastoForm
 from apps.gastos.models import Gasto
 from apps.gastos.services import (
+    datos_retiro,
     etiqueta_retiro,
     gastos_visibles,
     retiros_por_cotejar,
@@ -139,12 +140,7 @@ class GastoRetirosPorCotejarView(PermissionRequiredMixin, View):
             sucursales = sucursales.filter(pk__in=visibles)
         sucursal = sucursales.filter(pk=id_valido(request.GET.get("sucursal"))).first()
         retiros = retiros_por_cotejar(sucursal, leer_fecha(request.GET.get("fecha", "")[:10]))
-        return JsonResponse({
-            "retiros": [
-                {"id": r.pk, "texto": etiqueta_retiro(r), "monto": str(r.monto), "descripcion": r.descripcion}
-                for r in retiros
-            ]
-        })
+        return JsonResponse({"retiros": [{**datos_retiro(r), "texto": etiqueta_retiro(r)} for r in retiros]})
 
 
 class GastoUpdateView(_GastoDistribucionFormValidMixin, PermissionRequiredMixin, UpdateView):

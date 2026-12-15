@@ -100,6 +100,25 @@
         <div class="sm:col-span-2">
           <label for="{{ form.retiro.id_for_label }}" class="label">Retiro de caja</label>
           {{ form.retiro }}
+          <div class="mt-2 rounded-lg border border-gray-100 bg-gray-50 px-4 py-2.5 text-xs text-gray-600" x-show="retiroInfo" x-cloak>
+            <p>
+              Turno <span class="font-medium text-gray-800" x-text="retiroInfo?.turno"></span>
+              del <span class="font-medium text-gray-800" x-text="retiroInfo?.fecha_turno"></span>
+              · <span x-text="retiroInfo?.caja"></span> · <span x-text="retiroInfo?.cajero"></span>
+              <span x-text="retiroInfo?.hora"></span>
+            </p>
+            <p class="mt-0.5">
+              Factura global (Público en general):
+              <template x-if="retiroInfo?.factura">
+                <span>
+                  <span class="font-medium text-gray-800" x-text="retiroInfo.factura"></span>
+                  <span class="text-amber-700" x-show="retiroInfo.estatus_factura" x-text="'(' + retiroInfo.estatus_factura + ')'"></span>
+                  · Folio fiscal: <span class="font-mono text-gray-800" x-text="retiroInfo.uuid || 'sin timbrar'"></span>
+                </span>
+              </template>
+              <span x-show="!retiroInfo?.factura" class="text-amber-700">todavía no se genera para este turno.</span>
+            </p>
+          </div>
           <p class="mt-1 text-xs text-gray-400" x-show="!sinRetiros">
             La salida de efectivo que registró la cajera por este gasto. Solo aparecen los retiros de tipo Gasto de esa
             sucursal y esa fecha que todavía no están ligados a otro gasto. Al elegirlo se copia su monto al importe.
