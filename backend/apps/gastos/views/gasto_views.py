@@ -13,9 +13,9 @@ from apps.core.scoping import almacenes_visibles
 from apps.gastos.forms import GastoDistribucionFormSet, GastoForm
 from apps.gastos.models import Gasto
 from apps.gastos.services import (
-    etiqueta_turno,
+    etiqueta_retiro,
     gastos_visibles,
-    turnos_de_caja_del_dia,
+    retiros_por_cotejar,
     validar_centros_del_concepto,
     validar_distribucion,
 )
@@ -122,11 +122,11 @@ class GastoCreateView(_GastoDistribucionFormValidMixin, PermissionRequiredMixin,
         return kwargs
 
 
-class GastoTurnosDelDiaView(PermissionRequiredMixin, View):
-    """Opciones del campo "Turno de caja" del gasto: los turnos de caja de
-    la sucursal de salida que operaron en la fecha del gasto, abiertos o
-    cerrados (ver services.turnos_de_caja_del_dia). Las pide gasto-form.js
-    al cambiar la sucursal o la fecha."""
+class GastoRetirosPorCotejarView(PermissionRequiredMixin, View):
+    """Opciones del campo "Retiro de caja" del gasto: los retiros de tipo
+    Gasto de la sucursal de salida en la fecha del gasto que aún no
+    respaldan otro gasto (ver services.retiros_por_cotejar). Las pide
+    gasto-form.js al cambiar la sucursal o la fecha."""
 
     def has_permission(self):
         usuario = self.request.user
@@ -138,8 +138,13 @@ class GastoTurnosDelDiaView(PermissionRequiredMixin, View):
         if visibles is not None:
             sucursales = sucursales.filter(pk__in=visibles)
         sucursal = sucursales.filter(pk=id_valido(request.GET.get("sucursal"))).first()
-        turnos = turnos_de_caja_del_dia(sucursal, leer_fecha(request.GET.get("fecha", "")[:10]))
-        return JsonResponse({"turnos": [{"id": t.pk, "texto": etiqueta_turno(t)} for t in turnos]})
+        retiros = retiros_por_cotejar(sucursal, leer_fecha(request.GET.get("fecha", "")[:10]))
+        return JsonResponse({
+            "retiros": [
+                {"id": r.pk, "texto": etiqueta_retiro(r), "monto": str(r.monto), "descripcion": r.descripcion}
+                for r in retiros
+            ]
+        })
 
 
 class GastoUpdateView(_GastoDistribucionFormValidMixin, PermissionRequiredMixin, UpdateView):

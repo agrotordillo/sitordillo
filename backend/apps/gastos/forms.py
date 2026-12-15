@@ -1,3 +1,5 @@
+import json
+
 from django import forms
 from django.db.models import Q
 from django.forms import inlineformset_factory
@@ -8,10 +10,11 @@ from apps.core.archivos import ComprobanteFormMixin
 from apps.core.forms import BaseModelForm
 from apps.core.parametros import fecha as leer_fecha, id_valido
 from apps.core.scoping import almacenes_visibles
-from apps.products.models import Almacen, Turno
+from apps.products.models import Almacen
 from apps.proveedores.models import Proveedor
+from apps.ventas.models import RetiroEfectivo
 from .models import CentroCosto, ConceptoGasto, Gasto, GastoDistribucion, GrupoGasto, Vehiculo
-from .services import etiqueta_turno, turnos_de_caja_del_dia
+from .services import etiqueta_retiro, retiros_por_cotejar
 
 
 def conceptos_agrupados(queryset):
@@ -76,27 +79,28 @@ class VehiculoForm(BaseModelForm):
             self.fields[campo].required = False
 
 
-class TurnoDeCajaField(forms.ModelChoiceField):
+class RetiroDeCajaField(forms.ModelChoiceField):
     def label_from_instance(self, obj):
-        return etiqueta_turno(obj)
+        return etiqueta_retiro(obj)
 
 
 class GastoForm(ComprobanteFormMixin, BaseModelForm):
-    # No se guarda: la sucursal del gasto sale de su turno. Sirve, junto
-    # con la fecha, para acotar qué turnos se ofrecen (ver
-    # services.turnos_de_caja_del_dia y gasto-form.js).
+    # No se guarda: la sucursal de salida sale del retiro (de su turno).
+    # Sirve, junto con la fecha, para acotar qué retiros se ofrecen (ver
+    # services.retiros_por_cotejar y gasto-form.js).
     sucursal = forms.ModelChoiceField(
         queryset=Almacen.objects.none(), required=False, label="Sucursal de salida",
     )
 
     class Meta:
         model = Gasto
+        # El turno no se captura: lo pone Gasto.clean() a partir del retiro.
         fields = [
-            "centro_costo", "concepto_gasto", "vehiculo", "proveedor", "turno", "descripcion", "referencia", "condicion",
-            "responsable", "fecha", "importe", "facturado", "referencia_factura", "comprobante",
+            "centro_costo", "concepto_gasto", "vehiculo", "proveedor", "retiro", "descripcion", "referencia",
+            "condicion", "responsable", "fecha", "importe", "facturado", "referencia_factura", "comprobante",
             "es_compartido", "observaciones",
         ]
-        field_classes = {"turno": TurnoDeCajaField}
+        field_classes = {"retiro": RetiroDeCajaField}
         widgets = {
             "fecha": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
             "observaciones": forms.Textarea(attrs={"rows": 3}),
@@ -109,7 +113,7 @@ class GastoForm(ComprobanteFormMixin, BaseModelForm):
         # desactivado). `Q(pk=None)` no coincide con nada, así que en un
         # alta solo quedan las opciones vigentes.
         actual = self.instance
-        turno_actual = actual.turno if actual.turno_id else None
+        turno_actual = actual.retiro.turno if actual.retiro_id else None
         centros_costo = CentroCosto.objects.filter(Q(is_active=True) | Q(pk=actual.centro_costo_id))
         sucursales = Almacen.objects.filter(tipo=Almacen.Tipo.SUCURSAL).filter(
             Q(is_active=True) | Q(pk=turno_actual.punto_venta.almacen_id if turno_actual else None)
@@ -133,18 +137,22 @@ class GastoForm(ComprobanteFormMixin, BaseModelForm):
             elif len(sucursales[:2]) == 1:
                 self.initial.setdefault("sucursal", sucursales[0].pk)
 
-        # Turno de caja: los de la sucursal de salida y la fecha del gasto,
-        # abiertos o ya cerrados -el gasto no siempre se registra el día en
-        # que salió el dinero-. Al editar se conserva el turno que ya tenía.
+        # Retiro de caja: los de tipo Gasto que registraron las cajeras de
+        # la sucursal de salida en la fecha del gasto y que aún no respaldan
+        # otro gasto -Administración lo registra después, no siempre el
+        # mismo día-. Al editar se conserva el retiro que ya tenía.
         sucursal = sucursales.filter(pk=id_valido(self._valor("sucursal"))).first()
-        turnos = turnos_de_caja_del_dia(sucursal, leer_fecha(str(self._valor("fecha") or "")[:10]))
-        self.fields["turno"].queryset = Turno.objects.filter(
-            Q(pk__in=turnos.values("pk")) | Q(pk=actual.turno_id)
-        ).select_related("punto_venta__almacen", "usuario").order_by("hora_apertura")
-        self.fields["turno"].error_messages["invalid_choice"] = (
-            "Elige un turno de caja de la sucursal de salida que haya operado en la fecha del gasto."
+        retiros = retiros_por_cotejar(sucursal, leer_fecha(str(self._valor("fecha") or "")[:10]))
+        self.fields["retiro"].queryset = RetiroEfectivo.objects.filter(
+            Q(pk__in=retiros.values("pk")) | Q(pk=actual.retiro_id)
+        ).select_related("turno__punto_venta", "turno__usuario").order_by("fecha")
+        self.fields["retiro"].error_messages["invalid_choice"] = (
+            "Elige un retiro de la sucursal de salida, de la fecha del gasto y que no esté ligado a otro gasto."
         )
-        self.fields["turno"].widget.attrs["data-turnos-url"] = reverse("gastos:turnos-del-dia")
+        self.fields["retiro"].widget.attrs.update({
+            "data-retiros-url": reverse("gastos:retiros-por-cotejar"),
+            "data-montos": json.dumps({str(r.pk): str(r.monto) for r in self.fields["retiro"].queryset}),
+        })
         conceptos = ConceptoGasto.objects.filter(Q(is_active=True) | Q(pk=actual.concepto_gasto_id))
         self.fields["concepto_gasto"].queryset = conceptos
         self.fields["concepto_gasto"].choices = conceptos_agrupados(conceptos)
@@ -152,10 +160,10 @@ class GastoForm(ComprobanteFormMixin, BaseModelForm):
         self.fields["vehiculo"].required = False
         self.fields["proveedor"].queryset = Proveedor.objects.filter(is_active=True)
         self.fields["proveedor"].required = False
-        # El turno de caja es obligatorio en todo gasto (ver Gasto.clean()),
-        # pero se deja opcional aquí para que el error sea el del modelo,
-        # que explica qué turno se espera, y no el genérico de Django.
-        self.fields["turno"].required = False
+        # El retiro es obligatorio en todo gasto (ver Gasto.clean()), pero
+        # se deja opcional aquí para que el error sea el del modelo, que
+        # explica qué se espera, y no el genérico de Django.
+        self.fields["retiro"].required = False
         self.fields["referencia"].required = False
         self.fields["responsable"].required = False
         self.fields["referencia_factura"].required = False
@@ -172,9 +180,9 @@ class GastoForm(ComprobanteFormMixin, BaseModelForm):
 
     def clean(self):
         cleaned = super().clean()
-        sucursal, turno = cleaned.get("sucursal"), cleaned.get("turno")
-        if sucursal and turno and turno.punto_venta.almacen_id != sucursal.pk:
-            self.add_error("turno", "El turno elegido no es de la sucursal de salida.")
+        sucursal, retiro = cleaned.get("sucursal"), cleaned.get("retiro")
+        if sucursal and retiro and retiro.turno.punto_venta.almacen_id != sucursal.pk:
+            self.add_error("retiro", "El retiro elegido no es de la sucursal de salida.")
         return cleaned
 
 

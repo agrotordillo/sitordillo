@@ -9,10 +9,10 @@ document.addEventListener("alpine:init", () => {
     totalAsignado: 0,
     restante: 0,
     guia: null,
-    sinTurnos: false,
+    sinRetiros: false,
 
     init() {
-      this._initTurnos();
+      this._initRetiros();
 
       const guiaScript = document.querySelector(config.guiaSelector);
       const guias = guiaScript ? JSON.parse(guiaScript.textContent) : {};
@@ -41,30 +41,44 @@ document.addEventListener("alpine:init", () => {
       this._recalculate();
     },
 
-    // Turno de caja: al cambiar la sucursal de salida o la fecha se piden
-    // al servidor los turnos de caja de esa sucursal en ese día (abiertos
-    // o cerrados). Se conserva el turno elegido si sigue en la lista.
-    _initTurnos() {
+    // Retiro de caja: al cambiar la sucursal de salida o la fecha se piden
+    // al servidor los retiros de tipo Gasto de esa sucursal en ese día que
+    // aún no tienen gasto. Al elegir uno se copia su monto al importe (debe
+    // ser exactamente el mismo) y, si la descripción está vacía, lo que
+    // anotó la cajera.
+    _initRetiros() {
       const sucursal = document.querySelector(config.sucursalSelector);
       const fecha = document.querySelector(config.fechaSelector);
-      const turno = document.querySelector(config.turnoSelector);
-      if (!sucursal || !fecha || !turno?.dataset.turnosUrl) return;
+      const retiro = document.querySelector(config.retiroSelector);
+      const importe = document.querySelector(config.importeSelector);
+      const descripcion = document.querySelector(config.descripcionSelector);
+      if (!sucursal || !fecha || !retiro?.dataset.retirosUrl) return;
 
+      const datos = {};
+      Object.entries(JSON.parse(retiro.dataset.montos || "{}")).forEach(([id, monto]) => {
+        datos[id] = { monto };
+      });
       const hayFiltro = () => Boolean(sucursal.value && fecha.value);
-      const opcionesReales = () => [...turno.options].filter((o) => o.value).length;
-      this.sinTurnos = hayFiltro() && opcionesReales() === 0;
+      const opcionesReales = () => [...retiro.options].filter((o) => o.value).length;
+      this.sinRetiros = hayFiltro() && opcionesReales() === 0;
+
+      // Al editar, el retiro que ya tenía el gasto no vuelve del servidor
+      // (ya está ligado): se conserva su opción para cuando el filtro
+      // regrese a su sucursal y fecha.
+      const original = retiro.value ? retiro.selectedOptions[0].cloneNode(true) : null;
+      const filtroOriginal = `${sucursal.value}|${fecha.value}`;
 
       let consulta = 0;
       const cargar = async () => {
         const esta = ++consulta;
-        const elegido = turno.value;
-        let turnos = [];
+        const elegido = retiro.value;
+        let retiros = [];
         if (hayFiltro()) {
           const params = new URLSearchParams({ sucursal: sucursal.value, fecha: fecha.value });
           try {
-            const res = await fetch(`${turno.dataset.turnosUrl}?${params}`, { headers: { Accept: "application/json" } });
+            const res = await fetch(`${retiro.dataset.retirosUrl}?${params}`, { headers: { Accept: "application/json" } });
             if (!res.ok) return;
-            turnos = (await res.json()).turnos || [];
+            retiros = (await res.json()).retiros || [];
           } catch {
             return;
           }
@@ -72,14 +86,27 @@ document.addEventListener("alpine:init", () => {
         // Una respuesta vieja (se cambió otra vez el filtro) se ignora.
         if (esta !== consulta) return;
 
-        const vacia = new Option("---------", "");
-        turno.replaceChildren(vacia, ...turnos.map((t) => new Option(t.texto, String(t.id))));
-        turno.value = turnos.some((t) => String(t.id) === elegido) ? elegido : "";
-        this.sinTurnos = hayFiltro() && turnos.length === 0;
+        retiros.forEach((r) => { datos[String(r.id)] = r; });
+        const opciones = retiros.map((r) => new Option(r.texto, String(r.id)));
+        if (original && `${sucursal.value}|${fecha.value}` === filtroOriginal) opciones.unshift(original.cloneNode(true));
+        retiro.replaceChildren(new Option("---------", ""), ...opciones);
+        retiro.value = opciones.some((o) => o.value === elegido) ? elegido : "";
+        this.sinRetiros = hayFiltro() && opciones.length === 0;
       };
 
       sucursal.addEventListener("change", cargar);
       fecha.addEventListener("change", cargar);
+      retiro.addEventListener("change", () => {
+        const elegido = datos[retiro.value];
+        if (!elegido) return;
+        if (importe && importe.value !== elegido.monto) {
+          importe.value = elegido.monto;
+          importe.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        if (descripcion && !descripcion.value.trim() && elegido.descripcion) {
+          descripcion.value = elegido.descripcion;
+        }
+      });
     },
 
     addRow() {

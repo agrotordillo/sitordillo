@@ -22,7 +22,8 @@
     conceptoSelector: '#id_concepto_gasto',
     sucursalSelector: '#id_sucursal',
     fechaSelector: '#id_fecha',
-    turnoSelector: '#id_turno',
+    retiroSelector: '#id_retiro',
+    descripcionSelector: '#id_descripcion',
     guiaSelector: '#guia-conceptos',
   })">
   {% csrf_token %}
@@ -38,7 +39,7 @@
   <div class="mb-4 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-600">
     <p class="font-medium text-gray-700">Gasto importado del sistema anterior</p>
     <p class="mt-1">
-      No necesita turno de este sistema. Turno anterior: {{ object.turno_anterior|default:"—" }} ·
+      No necesita retiro ni turno de este sistema. Turno anterior: {{ object.turno_anterior|default:"—" }} ·
       Factura de caja: {{ object.factura_caja_anterior|default:"—" }} · Origen: {{ object.clave_importacion }}
     </p>
   </div>
@@ -96,14 +97,18 @@
           <p class="mt-1 text-xs text-gray-400">De qué sucursal salió el dinero, aunque el gasto se cargue a Administración o Personal.</p>
           {% if form.sucursal.errors %}<p class="mt-1.5 text-xs text-red-600">{{ form.sucursal.errors.0 }}</p>{% endif %}
         </div>
-        <div>
-          <label for="{{ form.turno.id_for_label }}" class="label">Turno de caja</label>
-          {{ form.turno }}
-          <p class="mt-1 text-xs text-gray-400" x-show="!sinTurnos">Los turnos de caja de esa sucursal en esa fecha, abiertos o ya cerrados.</p>
-          <p class="mt-1 text-xs text-amber-700" x-show="sinTurnos" x-cloak>
-            No hay turnos de caja de esa sucursal en esa fecha. Revisa la fecha o la sucursal.
+        <div class="sm:col-span-2">
+          <label for="{{ form.retiro.id_for_label }}" class="label">Retiro de caja</label>
+          {{ form.retiro }}
+          <p class="mt-1 text-xs text-gray-400" x-show="!sinRetiros">
+            La salida de efectivo que registró la cajera por este gasto. Solo aparecen los retiros de tipo Gasto de esa
+            sucursal y esa fecha que todavía no están ligados a otro gasto. Al elegirlo se copia su monto al importe.
           </p>
-          {% if form.turno.errors %}<p class="mt-1.5 text-xs text-red-600">{{ form.turno.errors.0 }}</p>{% endif %}
+          <p class="mt-1 text-xs text-amber-700" x-show="sinRetiros" x-cloak>
+            No hay retiros de tipo Gasto por cotejar en esa sucursal y fecha. Revisa la fecha o la sucursal, o pide a la
+            cajera que registre el retiro.
+          </p>
+          {% if form.retiro.errors %}<p class="mt-1.5 text-xs text-red-600">{{ form.retiro.errors.0 }}</p>{% endif %}
         </div>
         <div>
           <label for="{{ form.condicion.id_for_label }}" class="label">Condición</label>
@@ -129,6 +134,7 @@
         <div>
           <label for="{{ form.importe.id_for_label }}" class="label">Importe total</label>
           {{ form.importe }}
+          <p class="mt-1 text-xs text-gray-400">Debe ser exactamente el monto del retiro.</p>
           {% if form.importe.errors %}<p class="mt-1.5 text-xs text-red-600">{{ form.importe.errors.0 }}</p>{% endif %}
         </div>
         <div class="flex items-end pb-1.5">

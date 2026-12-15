@@ -265,7 +265,8 @@ class Vehiculo(BaseAbstractModel):
 
 class Gasto(BaseAbstractModel):
     """Un gasto registrado contra un centro de costo y pagado siempre con el
-    dinero de la caja de una sucursal (su `turno`). Cuando `es_compartido`
+    dinero de una caja: lo respalda el retiro que registró la cajera en su
+    turno (`retiro`, de donde sale `turno`). Cuando `es_compartido`
     es verdadero, el importe no se contabiliza directamente al centro de
     costo de origen: se reparte entre los centros beneficiados (sucursales,
     unidades de negocio, proyectos...) mediante `GastoDistribucion`, con
@@ -319,8 +320,19 @@ class Gasto(BaseAbstractModel):
         blank=True,
         related_name="gastos",
         verbose_name="Turno de caja",
-        help_text="Obligatorio en todo gasto: el turno de la caja de la sucursal de la que salió el dinero, sea "
-        "cual sea el centro de costo al que se carga (salvo en los gastos importados del sistema anterior).",
+        help_text="El turno de la caja de la que salió el dinero. Lo pone el sistema: es el turno del retiro "
+        "(vacío solo en los gastos importados del sistema anterior).",
+    )
+    retiro = models.OneToOneField(
+        "ventas.RetiroEfectivo",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="gasto",
+        verbose_name="Retiro de caja",
+        help_text="La salida de efectivo que registró la cajera en su turno y que respalda este gasto. Obligatorio "
+        "(salvo en los importados): un retiro cubre un solo gasto y el importe debe ser el mismo.",
+        error_messages={"unique": "Este retiro ya está ligado a otro gasto."},
     )
     descripcion = models.CharField(
         max_length=255,
@@ -464,28 +476,31 @@ class Gasto(BaseAbstractModel):
             raise ValidationError({"referencia_factura": "Indica el folio o UUID fiscal de la factura."})
         if not self.facturado and self.referencia_factura:
             raise ValidationError({"referencia_factura": "Solo aplica cuando el gasto está facturado."})
-        # Decisión del usuario (2026-12-09): todo gasto sale del dinero de la
-        # caja de una sucursal, así que el turno de caja es obligatorio sea
-        # cual sea el centro de costo al que se carga (Administración,
-        # Personal, un proyecto...). El centro de costo dice a quién se le
-        # carga; el turno, de qué sucursal salió el dinero. Los importados
-        # del sistema anterior se pagaron con turnos que aquí no existen.
-        if not self.turno_id:
-            if not self.importado:
+        # Decisiones del usuario (2026-12-09 a 2026-12-15): todo gasto sale
+        # del dinero de una caja. La cajera solo saca el dinero y lo registra
+        # como retiro en su turno; Administración registra el gasto después,
+        # cotejando ese retiro. Un retiro cubre un solo gasto (que puede ser
+        # por varias cosas) y el importe debe ser exactamente el del retiro:
+        # las facturas tienen que cubrir esa cantidad. El turno sale del
+        # retiro. El centro de costo dice a quién se carga y no tiene que
+        # ser la sucursal de la que salió el dinero (casi siempre sale de
+        # Bodega Sur). Los importados del sistema anterior se pagaron con
+        # turnos que aquí no existen: no llevan retiro ni turno.
+        if self.retiro_id:
+            retiro = self.retiro
+            if retiro.tipo != retiro.Tipo.GASTO:
                 raise ValidationError(
-                    {"turno": "Indica el turno de caja de la sucursal de la que salió el dinero del gasto."}
+                    {"retiro": "Ese retiro fue un envío a caja fuerte, no un gasto: elige un retiro de tipo Gasto."}
                 )
-        else:
-            punto_venta = self.turno.punto_venta
-            if punto_venta.tipo != punto_venta.Tipo.COBRO:
-                raise ValidationError(
-                    {"turno": "El gasto se paga con el dinero de una caja: elige un turno de caja, no de mostrador."}
-                )
-            if (
-                self.centro_costo_id and self.centro_costo.tipo == CentroCosto.Tipo.SUCURSAL
-                and punto_venta.almacen_id != self.centro_costo.almacen_id
-            ):
-                raise ValidationError({"turno": "El turno elegido no corresponde a la sucursal de este gasto."})
+            if self.importe is not None and self.importe != retiro.monto:
+                raise ValidationError({
+                    "importe": f"El importe debe ser exactamente el del retiro {retiro.folio}: ${retiro.monto:,.2f}."
+                })
+            self.turno = retiro.turno
+        elif not self.importado:
+            raise ValidationError(
+                {"retiro": "Elige el retiro de caja que registró la cajera por este gasto."}
+            )
         # Si es compartido, el centro de origen solo es quien pagó: el cargo
         # real va en la distribución, que se valida aparte
         # (services.validar_centros_del_concepto).

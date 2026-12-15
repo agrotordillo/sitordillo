@@ -1,38 +1,39 @@
 from decimal import Decimal
 
-from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
+from django.db.models import DecimalField, ExpressionWrapper, F, Sum
+from django.utils import timezone
 
 from apps.core.scoping import almacenes_visibles
 from apps.gastos.models import CentroCosto, Gasto, GastoDistribucion, GrupoGasto, mensaje_solo_personal
-from apps.products.models import PuntoVenta, Turno
-from apps.ventas.models import VentaDetalle
+from apps.ventas.models import RetiroEfectivo, VentaDetalle
 
 
-def turnos_de_caja_del_dia(almacen, fecha):
-    """Turnos de caja de `almacen` que operaron en `fecha`, abiertos o ya
-    cerrados: los gastos no siempre se registran el mismo día en que salió
-    el dinero, así que se elige la sucursal y la fecha y se ofrece el turno
-    de entonces. Un turno operó ese día si se abrió ese día o antes y no se
-    había cerrado antes de ese día. Solo turnos de caja (Cobro): uno de
-    mostrador no maneja dinero."""
+def retiros_por_cotejar(almacen, fecha):
+    """Retiros de tipo Gasto que registraron las cajeras de `almacen` en
+    `fecha` y que aún no respaldan ningún gasto: Administración registra el
+    gasto después -no siempre el mismo día- cotejando la salida de caja, y
+    un retiro cubre un solo gasto (ver Gasto.clean())."""
     if almacen is None or fecha is None:
-        return Turno.objects.none()
+        return RetiroEfectivo.objects.none()
     return (
-        Turno.objects.filter(
-            punto_venta__almacen=almacen, punto_venta__tipo=PuntoVenta.Tipo.COBRO, fecha__lte=fecha,
+        RetiroEfectivo.objects.filter(
+            turno__punto_venta__almacen=almacen, tipo=RetiroEfectivo.Tipo.GASTO, fecha__date=fecha,
+            gasto__isnull=True,
         )
-        .filter(Q(hora_cierre__isnull=True) | Q(hora_cierre__date__gte=fecha))
-        .select_related("punto_venta", "usuario")
-        .order_by("hora_apertura")
+        .select_related("turno__punto_venta", "turno__usuario")
+        .order_by("fecha")
     )
 
 
-def etiqueta_turno(turno):
-    """Cómo se muestra un turno al elegirlo en un gasto: folio, caja, día,
-    cajero y si sigue abierto."""
-    cajero = turno.usuario.get_full_name() or turno.usuario.get_username()
-    estado = "abierto" if turno.esta_abierto else "cerrado"
-    return f"{turno.folio} · {turno.punto_venta.nombre} · {turno.fecha:%d/%m/%Y} · {cajero} ({estado})"
+def etiqueta_retiro(retiro):
+    """Cómo se muestra un retiro al elegirlo en un gasto: folio, hora,
+    monto, lo que anotó la cajera, caja y quién lo retiró."""
+    cajero = retiro.turno.usuario.get_full_name() or retiro.turno.usuario.get_username()
+    hora = timezone.localtime(retiro.fecha)
+    return (
+        f"{retiro.folio} · {hora:%d/%m/%Y %H:%M} · ${retiro.monto:,.2f} · {retiro.descripcion[:60]} · "
+        f"{retiro.turno.punto_venta.nombre} · {cajero}"
+    )
 
 
 def gastos_visibles(user):
